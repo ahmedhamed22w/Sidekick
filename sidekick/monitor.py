@@ -19,6 +19,7 @@ class Check:
     target: str
     passed: bool
     detail: str
+    sections: tuple[str, ...] = ()
 
 
 @dataclass
@@ -53,7 +54,7 @@ def run_check(spec: dict, reader: RepoReader) -> Check:
         path = arg["file"]
         text = reader.read_text(path)
         if text is None:
-            return Check(kind, path, False, f"{path} not found")
+            return Check(kind, path, False, f"{path} not found", tuple(arg["sections"]))
         have = {
             m.group(1).strip().lower()
             for m in re.finditer(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, re.MULTILINE)
