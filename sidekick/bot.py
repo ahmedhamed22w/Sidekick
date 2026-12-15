@@ -13,9 +13,11 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
     filters,
 )
 
+from .chat import reply
 from .config import load
 from .github_repo import GitHubRepo
 from .helper import propose_contract
@@ -149,6 +151,32 @@ async def decision_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     )
 
 
+# ---------- human-like chat (plain text, no commands) ----------
+async def chat_msg(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    msg = update.message
+    if not msg or not msg.text:
+        return
+    me = ctx.bot.username
+    text = msg.text
+    mentioned = f"@{me}".lower() in text.lower()
+    replied = (
+        msg.reply_to_message
+        and msg.reply_to_message.from_user
+        and msg.reply_to_message.from_user.id == ctx.bot.id
+    )
+    # In groups, only answer when mentioned or replied to.
+    if update.effective_chat.type != "private" and not (mentioned or replied):
+        return
+    text = text.replace(f"@{me}", "").strip()
+    if not text:
+        return
+    await ctx.bot.send_chat_action(update.effective_chat.id, ChatAction.TYPING)
+    answer = await asyncio.to_thread(
+        reply, update.effective_chat.id, msg.from_user.first_name, text
+    )
+    await msg.reply_text(answer)
+
+
 # ---------- background watcher (spam control: only on status change) ----------
 async def poll_job(ctx: ContextTypes.DEFAULT_TYPE):
     data = ctx.application.bot_data
@@ -190,12 +218,14 @@ def main():
         contracts={},
         last={},
     )
+
     mine = filters.Chat(cfg.chat_id)  # ignore everyone else
     app.add_handler(CommandHandler(["start", "help"], help_cmd, filters=mine))
     app.add_handler(CommandHandler("status", status_cmd, filters=mine))
     app.add_handler(CommandHandler("gaps", gaps_cmd, filters=mine))
     app.add_handler(CommandHandler("propose", propose_cmd, filters=mine))
     app.add_handler(CallbackQueryHandler(decision_cb, pattern=r"^(confirm|reject):"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & mine, chat_msg))
     app.job_queue.run_repeating(poll_job, interval=cfg.poll_seconds, first=5)
     app.run_polling()
 

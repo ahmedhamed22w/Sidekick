@@ -3,3 +3,4 @@ PyYAML>=6
 python-telegram-bot[job-queue]>=21
 python-dotenv>=1
 pytest>=8
+groq>=1.0

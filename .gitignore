@@ -3,3 +3,7 @@ __pycache__/
 .venv/
 data/
 *.db
+.env
+.venv/
+__pycache__/
+*.bak
