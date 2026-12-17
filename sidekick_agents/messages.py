@@ -37,6 +37,7 @@ class Message:
 @dataclass
 class Tick(Message):
     force: bool = False
+    remind: bool = False   # periodic reminder: spoken only while something is not met
 
 
 @dataclass
@@ -44,6 +45,8 @@ class GapReport(Message):
     states: list
     changed: list
     force: bool = False   # an explicit ask ("status"): never swallowed by spam control
+    warnings: list = field(default_factory=list)   # e.g. a requirement listed twice
+    remind: bool = False
 
 
 @dataclass
@@ -58,6 +61,7 @@ class UserText(Message):
     """A plain-language message from a person (no command needed)."""
     text: str
     user_id: int
+    name: str = ""      # the sender's first name, so replies never guess who asked
 
 
 @dataclass

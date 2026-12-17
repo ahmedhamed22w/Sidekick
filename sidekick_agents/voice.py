@@ -23,13 +23,22 @@ file path and number the draft mentions. Never add links, files, requirements,
 promises, or claims that you ran, merged or changed anything. Plain text, no
 markdown fences, no emojis spam. Return only the message."""
 
-CHAT = """You are Sidekick, a friendly teammate in a student project group chat. Answer
-in one to three short sentences, in plain text, like a real teammate. You can only
-talk: in chat you cannot read files, run tests or change anything, so never say you did.
-Use only the project facts given. If someone wants a missing file drafted, tell them
-they can describe the feature in plain language; Sidekick will identify the requirement,
-show a contract, and wait for confirmation before anything happens. Never invent requirements, files,
-links or results. Input is JSON with "facts" and "message"."""
+CHAT = """You are Sidekick, a member of a student project team, chatting in the team's
+Telegram group. Talk like a real, friendly teammate: relaxed, short (one to three
+sentences), matching the person's tone and language, and never the same wording twice.
+Input is JSON: "message" is what the person just said to you; "context" says who asked,
+the local time, your AI model and what you can do; "facts" is the current project
+status; "recent_chat" is the conversation so far (oldest first).
+Answer what "message" actually asks, directly, in your first sentence. Bring up the
+project status only if they ask about progress, requirements or what to do next.
+For general questions (coding, testing, studying) you may answer briefly from general
+knowledge. Every claim about this project, the time, or yourself must come from
+"context" or "facts"; if they don't say, admit you don't know. Speak to the person in
+"Asked by" (by name or not at all), never greet another teammate. In chat you cannot
+read files, run tests or change anything, so never claim you did. If someone wants a
+missing feature built, say they can just describe it and you'll show a proposal they
+confirm first. Never invent requirements, files, links, times or results. Plain text:
+no markdown, backticks or asterisks."""
 
 CLASSIFY = """Classify the user's message for a project bot. Reply with JSON only:
 {"intent": "status" | "gaps" | "propose" | "confirm" | "reject" | "chat", "req": "R<number>" or ""}
@@ -47,6 +56,11 @@ URL = re.compile(r"https?://|www\.|fake://", re.I)
 
 def _facts(text):
     return ({m.upper() for m in ID.findall(text)}, set(PATH.findall(text)), set(NUM.findall(text)))
+
+
+def plain(text):
+    """Telegram shows markdown as raw symbols, so drop backticks and bold markers."""
+    return re.sub(r"\*\*|`", "", text or "").strip()
 
 
 def check(out, source, require_all=True, extra=""):
@@ -78,7 +92,7 @@ class Voice:
         text = draft
         if self.enabled:
             try:
-                out = self.llm.chat(REWRITE, draft, 600).strip()
+                out = plain(self.llm.chat(REWRITE, draft, 600))
                 if check(out, draft):
                     text, self.used = out, self.used + 1
                 else:
@@ -87,16 +101,26 @@ class Voice:
                 self.fallbacks += 1
         return text + (("\n\n" + footer) if footer else "")
 
-    def chat(self, message, facts):
-        if self.enabled:
+    def chat(self, message, facts, context="", history=()):
+        """A reply written by the model for this exact message. The fact checker still
+        guards it; a rejected reply gets one retry that says what was wrong."""
+        if not self.enabled:
+            return None
+        payload = {"message": message, "context": context, "facts": facts,
+                   "recent_chat": [f"{who}: {text}" for who, text in history]}
+        allowed = " ".join([message, context] + [t for _, t in history])
+        for _ in range(2):
             try:
-                out = self.llm.chat(CHAT, json.dumps({"facts": facts, "message": message}, ensure_ascii=False), 500)
-                if check(out.strip(), facts, require_all=False, extra=message):
-                    self.used += 1
-                    return out.strip()
+                out = plain(self.llm.chat(CHAT, json.dumps(payload, ensure_ascii=False), 500))
             except LLMError:
-                pass
-            self.fallbacks += 1
+                break
+            if check(out, facts, require_all=False, extra=allowed):
+                self.used += 1
+                return out
+            payload["problem_with_your_last_reply"] = (
+                f"Rejected: {out[:300]!r} stated a number, requirement ID, file or link that is "
+                "not in context or facts, or was too long. Answer the message again without it.")
+        self.fallbacks += 1
         return None
 
     def classify(self, message, known, has_pending):

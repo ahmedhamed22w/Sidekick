@@ -21,7 +21,9 @@ def load_env(path=".env"):
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+                # The file wins: VS Code injects .env once at launch and a debug restart
+                # reuses those old values, so edits to .env would otherwise be ignored.
+                os.environ[k.strip()] = v.strip().strip('"').strip("'")
 
 
 load_env()
@@ -43,11 +45,14 @@ CHAT = str(os.environ["TELEGRAM_CHAT_ID"]).strip()
 API = f"https://api.telegram.org/bot{TOKEN}"
 approvers = [int(x) for x in os.environ.get("TELEGRAM_APPROVER_IDS", "").split(",") if x.strip()]
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "30"))
+# Post the status again every REMINDER_HOURS while a requirement is not met (0 = off).
+REMINDER_HOURS = float(os.environ.get("REMINDER_HOURS", "4") or 0)
 
 llm = GroqLLM(os.environ["GROQ_API_KEY"], os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b")) \
     if mode == "assisted" else None
 sk = Sidekick(GitHubRepo(os.environ["GITHUB_TOKEN"], os.environ["REPO"]),
-              TelegramNotifier(TOKEN, CHAT), llm, mode=mode, approvers=approvers)
+              TelegramNotifier(TOKEN, CHAT), llm, mode=mode, approvers=approvers,
+              reminder_hours=REMINDER_HOURS)
 
 
 def tg(method, **params):
@@ -107,7 +112,8 @@ def handle(update):
             sk.comm.say(f"Your Telegram ID is {uid}")
         return
     if addressed(msg):                              # plain words, no command needed
-        sk.handle_text(text.replace(f"@{ME['username']}", "").strip(), uid)
+        sk.handle_text(text.replace(f"@{ME['username']}", "").strip(), uid,
+                       (msg.get("from") or {}).get("first_name", ""))
 
 
 def main():
@@ -115,7 +121,8 @@ def main():
     ME.update(id=me["id"], username=me["username"])
     sk.start()
     threading.Thread(target=ticker, daemon=True).start()
-    print(f"Sidekick running: mode={mode}, repo={os.environ['REPO']}. Ctrl+C to stop.")
+    print(f"Sidekick running: mode={mode}, repo={os.environ['REPO']}, "
+          f"reminder every {REMINDER_HOURS:g} h while unmet. Ctrl+C to stop.")
     offset = None
     while True:
         try:

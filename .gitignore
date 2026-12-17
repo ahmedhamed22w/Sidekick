@@ -5,3 +5,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.bak
+
+.vercel
+.env*
+.env.*
+!.env.example
+.vercel/
+data/
+*.db

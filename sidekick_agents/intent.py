@@ -68,11 +68,14 @@ def _match_requirement(text, states):
 
 
 def _priority_choice(states):
-    """Choose the most urgent incomplete state; stable order breaks ties."""
+    """Choose the most urgent incomplete state; stable order breaks ties.
+    Requirements Sidekick can actually draft (they have missing files) come first,
+    so "do the top one" never lands on a gap that needs a human to edit files."""
     rank = {"failing": 0, "partial": 1, "missing": 2}
+    open_ = [(i, s) for i, s in enumerate(states.values()) if getattr(s, "status", "") != "met"]
+    draftable = [(i, s) for i, s in open_ if getattr(s, "missing_files", None)]
     candidates = [(rank.get(getattr(s, "status", "missing"), 3), i, s)
-                  for i, s in enumerate(states.values())
-                  if getattr(s, "status", "") != "met"]
+                  for i, s in (draftable or open_)]
     if not candidates:
         return ""
     return min(candidates, key=lambda item: (item[0], item[1]))[2].id
@@ -104,7 +107,7 @@ def route(text, known_reqs=(), has_one_pending=False, requirements=None):
         choices = ", ".join(ambiguous)
         return Intent("clarify", text=f"I found more than one possible requirement ({choices}). Which one should I work on?")
 
-    if action and states:
+    if action and states and not asking:     # "what should I do next?" is a question, not an order
         if PRIORITY.search(t):
             selected = _priority_choice(states)
             if selected:

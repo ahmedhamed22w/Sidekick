@@ -24,6 +24,12 @@ Warn-only mode registers only Monitor and Communication.
 - **Dynamic wording, fixed facts.** `voice.py` lets Groq rewrite reports, refusals and results in a natural voice, but a checker
   rejects any rewrite that adds or drops a requirement ID, file or number, or contains a URL. Then the plain template is sent.
   When AI help is not permitted (warn-only mode) no model is called at all.
+- **Answers the question that was asked.** Chat questions (including "is R5 done?", "what's the time?",
+  "which AI model?") are answered by the model in its own words, from context it is given: who asked, the
+  local time, its model name, the fresh project status (met and unmet) and the last few chat turns.
+  A reply that states an unknown fact is retried once with the reason; markdown is stripped.
+  Questions are never turned into proposals ("what should I do next?" gets advice). `/status` still
+  gives the full report.
 - **A link to every edit.** After publishing, the message has the compare link (the exact diff), a link to each new file and
   the change record. Links are built from repo and branch names, never written by a model.
 - **Every edit is documented** in three places: the chat message, a `docs/changes/<req>-<id>.md` record committed into the new
@@ -36,7 +42,39 @@ then remove the bot from the group and add it again. `run_real.py` answers in th
     pip install -r requirements.txt
     python demo.py              # offline, scripted "hallucinating" model
     python demo_chat.py         # offline: plain-language chat, links, change record
-    python -m pytest -q         # 64 tests, no tokens needed
+    python -m pytest -q         # 86 tests, no tokens needed
+
+## Run it in VS Code against a local clone (no GitHub or Telegram needed)
+    git clone https://github.com/ahmedhamed22w/library-demo.git ../library-demo
+    python run_local.py                    # warn-only: chat with Sidekick about the clone
+    python run_local.py --mode assisted    # Helper drafts with Groq (GROQ_API_KEY in .env)
+
+Open this folder in VS Code: `.vscode/` selects `.venv`, enables the Test Explorer and adds
+Run and Debug entries for `run_local.py` (warn-only / assisted), `run_real.py`, both demos and the tests.
+`LocalRepo` reads the clone's base branch through git (uncommitted edits are ignored), runs each
+`tests_pass` file with pytest (a real per-file result), and publishes drafts to a new *local* branch
+with git plumbing: no checkout, the working tree and base branch stay untouched, nothing is pushed.
+The "links" it gives are the exact `git diff` / `git show` commands.
+
+## Fixed after testing on library-demo
+- A requirement listed more than once (library-demo lists R4 three times) is counted once; the
+  status message adds a note asking to fix `requirements.yaml`. Malformed `sections_present` is rejected.
+- A document that exists but lacks a heading is `partial`, not `missing`.
+- "Do the top one" prefers a requirement Sidekick can actually draft (one with missing files).
+- Asking again for the same requirement replaces your open proposal (and says so), so "confirm"
+  stays unambiguous. With several open proposals, "confirm R4" / "reject <id>" picks one.
+- Agent error notices say what went wrong (for example an unknown check in `requirements.yaml`).
+- GitHub: CI still queued or running counts as "no result yet", not failing; skipped/neutral runs are fine;
+  the base branch defaults to the repo's default branch; files are read from the same commit as the tree;
+  a publish that fails halfway deletes its branch.
+- Telegram: file paths are sent as code, because ".md" and ".py" are real web domains and Telegram
+  otherwise links `docs/report.md` to an unrelated website. Link previews are off.
+- CI: the newest *finished* run of each check counts. Creating a Sidekick branch re-runs CI on the base
+  commit, and that re-run no longer makes R1/R3 flap to "not met". "No CI result yet" is partial, not failing.
+- `.env` wins over inherited environment values, so a VS Code debug restart picks up edits to `.env`.
+
+Tested live on 2026-12-17 from VS Code with Telegram, GitHub and Groq (`openai/gpt-oss-20b`): warn-only
+status and questions, then assisted mode published R4 to `sidekick/r4-3` (all 8 library-demo tests pass there).
 
 ## Use it with your real services
     from sidekick_agents import Sidekick
@@ -56,8 +94,25 @@ then remove the bot from the group and add it again. `run_real.py` answers in th
 In your existing bot, replace the handler bodies with those calls. Leave `approvers` empty only for solo tests.
 
 ## Honest limits
-- GitHubRepo, TelegramNotifier and GroqLLM were not run against live services here; the logic around them is tested with fakes.
+- GitHubRepo, TelegramNotifier and GroqLLM were not run against live services here (no tokens were available); the logic around them is tested with fakes.
 - The Verifier runs model code in a temp dir with a timeout and a stripped environment after static checks. That is not a real sandbox; on the server run everything in Docker.
 - GitHub reports CI for the whole suite, so `tests_pass` is coarse per requirement.
 - Existing files are never edited (the old /edit command is not part of this package). Gaps that need an edit are refused with an explanation.
 - Verification lowers the chance of hallucinated or oversized drafts; it cannot prove the code is what you meant. Review the branch on GitHub.
+
+## Website (Vercel)
+
+Live: https://sidekick-seven-xi.vercel.app
+
+- **Projects:** "+ New project" takes a GitHub repo (`owner/name` or a link) that has a `requirements.yaml`.
+  Every project is its own chat with its own memory and **its own database**: one Postgres schema
+  `sk_<id>` per project when `DATABASE_URL`/`POSTGRES_URL` is set (e.g. Neon), otherwise one SQLite file per project.
+- **Chat:** the same Sidekick bot as on Telegram (same four agents, same Groq model). If a project has a
+  Telegram chat id, its conversation is copied to that group too. Confirm/Reject happen on the website.
+- **Agent workflow:** each reply has "show workflow", which replays the bus messages
+  (You → Communication → Monitor → …) on a diagram of the four agents.
+- Code: `public/` (page), `api/index.py` (one Python function), `webapp/` (per-request runner + storage).
+  The agents in `sidekick_agents/` are reused unchanged: each request reloads the project's memory, pumps the bus, saves it.
+- Run locally: `python serve_web.py` → http://localhost:8000
+- Vercel settings: `GROQ_API_KEY`, `GITHUB_TOKEN` (optional for public repos), `TELEGRAM_TOKEN` (optional),
+  `SIDEKICK_ACCESS_CODE` (recommended: protects your keys), `DATABASE_URL` (Postgres, so chats survive), `GROQ_MODEL`, `REMINDER_HOURS`.

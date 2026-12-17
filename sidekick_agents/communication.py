@@ -7,6 +7,11 @@ The contract a person approves is always the exact template.
 """
 from __future__ import annotations
 
+import time
+from collections import deque
+
+from datetime import datetime
+
 from .bus import Agent
 from .contracts import ContractRefused, build_contract
 from .intent import route, mentioned
@@ -20,10 +25,13 @@ HELP_ASSISTED = ("I can tell you what is missing, or help implement a missing fe
                  "and show you a proposal. Nothing happens until you confirm.")
 
 
-def gap_text(states, changed):
+def gap_text(states, changed, warnings=()):
     met = sum(1 for s in states if s.status == "met")
+    notes = [f"Note: {w}" for w in warnings]
+    if not states:
+        return "\n".join(["requirements.yaml lists no requirements yet."] + notes)
     if met == len(states):
-        return f"All {len(states)} requirements are met. The project counts as done."
+        return "\n".join([f"All {len(states)} requirements are met. The project counts as done."] + notes)
     now = {s.id: s.status for s in states}
     lines = [f"Status update: {met} of {len(states)} requirements met."]
     if changed:
@@ -31,7 +39,7 @@ def gap_text(states, changed):
     for s in states:
         if s.status != "met":
             lines.append(f"- {s.id} {s.title} [{s.status}] owner {s.owner}: " + "; ".join(s.evidence))
-    return "\n".join(lines)
+    return "\n".join(lines + notes)
 
 
 def contract_text(c):
@@ -66,7 +74,12 @@ class CommunicationAgent(Agent):
         self.notifier, self.store, self.mode, self.voice = notifier, store, mode, voice
         self.approvers = {int(a) for a in approvers}
         self.states = {}
+        self.warnings = []
         self.last_signature = None
+        self.last_report_at = None     # when the status was last posted (for reminders)
+        self.clock = time.time
+        self.asked = []                 # questions waiting for the fresh repo check
+        self.history = deque(maxlen=8)  # recent chat turns, so replies follow the conversation
         self.pending = store.load_pending()
 
     def say(self, text, buttons=None, event="message", dynamic=None, footer=""):
@@ -82,11 +95,22 @@ class CommunicationAgent(Agent):
     # ---- reports -----------------------------------------------------------
     def on_GapReport(self, msg: GapReport):
         self.states = {s.id: s for s in msg.states}
-        signature = tuple(sorted((s.id, s.status) for s in msg.states))
-        if signature == self.last_signature and not msg.force:   # spam control, unless asked
+        self.warnings = list(msg.warnings)
+        signature = (tuple(sorted((s.id, s.status) for s in msg.states)), tuple(msg.warnings))
+        unmet = any(s.status != "met" for s in msg.states) or not msg.states
+        if msg.remind and not msg.changed and not msg.force:
+            if not unmet:                       # everything is met: reminders stay silent
+                return
+        elif signature == self.last_signature and not msg.force:   # spam control, unless asked
             return
         self.last_signature = signature
-        self.say(gap_text(msg.states, msg.changed), event="gap_report")
+        if msg.force and self.asked:          # answer the person's question, not a generic report
+            asked, self.asked = self.asked, []
+            for q in asked:
+                self._small_talk(q)
+            return
+        self.last_report_at = self.clock()
+        self.say(gap_text(msg.states, msg.changed, msg.warnings), event="reminder" if msg.remind else "gap_report")
 
     # ---- proposals ---------------------------------------------------------
     def on_ProposalRequest(self, msg: ProposalRequest):
@@ -105,6 +129,16 @@ class CommunicationAgent(Agent):
         except ContractRefused as e:
             self.say(str(e), event="refused")
             return
+        replaced = [c for c in self.pending.values()
+                    if c.requirement == contract.requirement and c.requester == contract.requester]
+        for old in replaced:                         # one open proposal per requirement and person
+            del self.pending[old.id]
+            self.store.drop_pending(old.id)
+            self.store.log(self.name, "superseded", old.id)
+        if replaced:
+            self.say(f"This replaces your earlier proposal {', '.join(c.id for c in replaced)} "
+                     f"for {contract.requirement}; that one can no longer be confirmed.",
+                     event="superseded", dynamic=False)
         self.pending[contract.id] = contract
         self.store.save_pending(contract)
         self.say(contract_text(contract),
@@ -132,6 +166,14 @@ class CommunicationAgent(Agent):
     def on_UserText(self, msg: UserText):
         known = set(self.states)
         mine = [c for c in self.pending.values() if c.requester == msg.user_id]
+        if len(mine) > 1:
+            decision = self._pick_decision(msg.text, mine)
+            if decision is not None:
+                if isinstance(decision, str):
+                    self.say(decision, event="clarification", dynamic=False)
+                else:
+                    self.on_HumanDecision(HumanDecision(decision[0].id, decision[1], msg.user_id))
+                return
         intent = route(msg.text, known, len(mine) == 1, self.states)
         if intent.name == "chat" and self.voice is not None and mentioned(msg.text, known):
             picked = self.voice.classify(msg.text, known, len(mine) == 1)
@@ -140,6 +182,10 @@ class CommunicationAgent(Agent):
                 intent.name, intent.req = name, req
         self.store.log(self.name, "heard", f"{intent.name} {intent.req}".strip())
         if intent.name in ("status", "gaps"):
+            # A real question ("is R5 done?") gets an answer to that question, written from
+            # fresh facts; only the bare /status command gets the full report.
+            if self.voice is not None and self.voice.enabled and msg.text.strip().lower() not in ("status", "gaps"):
+                self.asked.append(msg)
             self.send("monitor", Tick(True))          # fresh look at the repo, always spoken
         elif intent.name == "propose":
             ask = msg.text.strip()
@@ -154,12 +200,57 @@ class CommunicationAgent(Agent):
         else:
             self._small_talk(msg)
 
+    def _now(self):
+        try:
+            return datetime.fromtimestamp(self.clock()).astimezone()
+        except (OSError, OverflowError, ValueError):    # Windows rejects some timestamps
+            return datetime.now().astimezone()
+
+    def _model_name(self):
+        llm = getattr(self.voice, "llm", None)
+        return getattr(llm, "model", "") if llm is not None else ""
+
+    @staticmethod
+    def _pick_decision(text, mine):
+        """With several open proposals a bare "confirm" is ambiguous. Accept it only
+        when the text names one proposal (its id or its requirement)."""
+        words = text.strip().split()
+        if not words:
+            return None
+        head = words[0].lower().strip(".,!:")
+        if head in ("confirm", "confirmed", "approve", "approved", "yes"):
+            approve = True
+        elif head in ("reject", "rejected", "cancel", "no"):
+            approve = False
+        else:
+            return None
+        rest = {w.strip(".,!:").lower() for w in words[1:]}
+        hits = [c for c in mine if c.id.lower() in rest or c.requirement.lower() in rest]
+        if len(hits) == 1:
+            return hits[0], approve
+        listed = ", ".join(f"{c.id} ({c.requirement})" for c in mine)
+        return (f"You have {len(mine)} open proposals: {listed}. Use its button, or say "
+                f"\"{head} <proposal id or requirement>\", for example \"{head} {mine[0].requirement}\".")
+
     def _small_talk(self, msg):
-        facts = (gap_text(list(self.states.values()), []) if self.states
+        facts = (gap_text(list(self.states.values()), [], self.warnings) if self.states
                  else "I have not checked the repository yet.")
-        reply = self.voice.chat(msg.text, facts) if self.voice is not None else None
+        met = [f"{st.id} {st.title} (owner {st.owner})" for st in self.states.values() if st.status == "met"]
+        if met:                       # name the finished ones too, so the model never guesses
+            facts += "\nAlready met (done): " + "; ".join(met) + "."
+        now = self._now()
+        model = self._model_name()
+        context = (f"Asked by: {msg.name or 'a teammate'}. Local time now: {now:%H:%M} ({now.tzname()}) "
+                   f"on {now:%A %d %B %Y}. Your AI model: {model + ' on Groq' if model else 'none (AI help is off)'}. "
+                   f"Mode: {self.mode} ({'you can draft missing files after the requester confirms' if self.mode == 'assisted' else 'you only report, you never write files'}). "
+                   "Status facts come from plain rules that read the repo and CI.")
+        who = msg.name or "teammate"
+        reply = (self.voice.chat(msg.text, facts, context, list(self.history))
+                 if self.voice is not None else None)
         if reply is None:
             reply = HELP_ASSISTED if self.mode == "assisted" else HELP_WARN
+        self.history.append((who, msg.text))
+        self.history.append(("Sidekick", reply))
         self.say(reply, event="chat", dynamic=False)
 
     # ---- results -----------------------------------------------------------

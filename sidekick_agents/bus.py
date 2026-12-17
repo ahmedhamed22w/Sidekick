@@ -79,5 +79,7 @@ class Agent:
             self.bus.errors.append((self.name, repr(exc)))
             if self.name != "communication" and "communication" in self.bus.agents:
                 from .messages import Notice
-                self.send("communication", Notice(f"{self.name} hit an error: {type(exc).__name__}"))
+                detail = " ".join(str(exc).split())[:200]
+                self.send("communication", Notice(
+                    f"{self.name} hit an error: {type(exc).__name__}" + (f": {detail}" if detail else "")))
         return True

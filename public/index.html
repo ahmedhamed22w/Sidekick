@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sidekick · four agents for your repo</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232a8bd6'/><text x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'>S</text></svg>">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">S</div>
+      <div>
+        <div class="brand-name">Sidekick</div>
+        <div class="brand-sub">Monitor · Communication · Helper · Verifier</div>
+      </div>
+    </div>
+    <button class="new-btn" id="newProject">+ New project</button>
+    <div class="side-label">Your projects</div>
+    <ul class="projects" id="projects"></ul>
+    <div class="side-foot">
+      <label class="side-label" for="userName">Your name in chats</label>
+      <input id="userName" maxlength="40" placeholder="e.g. Ahmed">
+      <div class="server" id="serverInfo"></div>
+    </div>
+  </aside>
+
+  <main class="chat">
+    <header class="chat-head" id="chatHead">
+      <button class="icon-btn menu" id="menuBtn" aria-label="Projects">☰</button>
+      <div class="avatar">S</div>
+      <div class="head-text">
+        <div class="head-title" id="headTitle">Sidekick</div>
+        <div class="head-sub" id="headSub">Pick or create a project</div>
+      </div>
+      <div class="head-actions">
+        <button class="ghost" id="statusBtn" disabled>Check repo</button>
+        <button class="ghost" id="settingsBtn" disabled>Settings</button>
+        <button class="icon-btn flow-toggle" id="flowBtn" aria-label="Workflow">⇄</button>
+      </div>
+    </header>
+    <div class="messages" id="messages">
+      <div class="empty" id="empty">
+        <div class="empty-logo">S</div>
+        <h1>Chat with Sidekick about any repository</h1>
+        <p>Give it a GitHub repo that has a <code>requirements.yaml</code>. Four agents then watch it:
+          the <b>Monitor</b> checks the repo, <b>Communication</b> talks to you, and in assisted mode the
+          <b>Helper</b> drafts missing files that the <b>Verifier</b> must pass before anything is published.</p>
+        <button class="new-btn big" id="newProject2">+ Start with a repository</button>
+        <p class="hint">Each project is its own chat with its own memory and its own database. Run as many as you like.</p>
+      </div>
+    </div>
+    <div class="chips" id="chips"></div>
+    <form class="composer" id="composer">
+      <input id="text" autocomplete="off" maxlength="2000" placeholder="Message Sidekick…" disabled>
+      <button id="send" disabled aria-label="Send">➤</button>
+    </form>
+  </main>
+
+  <aside class="flow" id="flow">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Agent workflow</h2>
+        <button class="ghost small" id="replayBtn" disabled>Replay</button>
+      </div>
+      <svg id="diagram" viewBox="0 0 400 300" role="img" aria-label="How the four agents passed messages"></svg>
+      <div class="caption" id="caption">Messages between agents appear here, step by step.</div>
+      <ol class="steps" id="steps"></ol>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Requirements</h2><span class="muted" id="reqSummary"></span></div>
+      <div id="reqs" class="reqs"><div class="muted">No check yet.</div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Recent runs</h2></div>
+      <ul class="runs" id="runs"></ul>
+    </div>
+  </aside>
+</div>
+
+<dialog id="projectDialog">
+  <form method="dialog" id="projectForm">
+    <h2 id="dialogTitle">New project</h2>
+    <label>GitHub repository
+      <input name="repo" required placeholder="owner/name or https://github.com/owner/name">
+    </label>
+    <label>Chat name <span class="muted">(optional)</span>
+      <input name="name" maxlength="60" placeholder="e.g. Library demo">
+    </label>
+    <label>Branch <span class="muted">(optional, default branch if empty)</span>
+      <input name="base" maxlength="100" placeholder="main">
+    </label>
+    <fieldset>
+      <legend>Mode</legend>
+      <label class="radio"><input type="radio" name="mode" value="warn_only" checked>
+        <span><b>Warn-only</b>: Monitor and Communication. Reports gaps, never writes.</span></label>
+      <label class="radio"><input type="radio" name="mode" value="assisted">
+        <span><b>Assisted</b>: adds Helper and Verifier. Drafts missing files on a new branch after you confirm.</span></label>
+    </fieldset>
+    <label>Telegram chat id <span class="muted">(optional: mirror this chat into a Telegram group)</span>
+      <input name="telegram_chat" maxlength="40" placeholder="-1001234567890">
+    </label>
+    <div class="form-error" id="formError"></div>
+    <div class="dialog-actions">
+      <button type="button" class="danger ghost" id="deleteProject" hidden>Delete project</button>
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="cancelDialog">Cancel</button>
+      <button type="submit" class="primary" id="saveProject">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="codeDialog">
+  <form id="codeForm">
+    <h2>Access code</h2>
+    <p class="muted" style="margin:0">This Sidekick is protected so only your team can use its keys.
+      Enter the access code once; this browser remembers it.</p>
+    <label>Code <input name="code" type="password" autocomplete="current-password" required></label>
+    <div class="form-error" id="codeError"></div>
+    <div class="dialog-actions"><span class="spacer"></span><button type="submit" class="primary">Unlock</button></div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -176,7 +176,15 @@ def _write(root, files):
 
 
 def _pytest(root, tests, timeout):
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(root),
+    # The child must find pytest itself. On a server (e.g. Vercel) packages are not
+    # in the interpreter's default path, so add the folder pytest was installed in.
+    paths = [str(root)]
+    try:
+        import pytest
+        paths.append(str(Path(pytest.__file__).resolve().parent.parent))
+    except ImportError:
+        pass
+    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": os.pathsep.join(paths),
            "PYTHONDONTWRITEBYTECODE": "1", "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}
     try:
         p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests],

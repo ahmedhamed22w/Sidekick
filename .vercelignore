@@ -1,0 +1,13 @@
+# never upload secrets or local state
+.env
+.env.*
+!.env.example
+.venv
+venv
+data
+__pycache__
+*.pyc
+.pytest_cache
+.vscode
+tests
+*.db
