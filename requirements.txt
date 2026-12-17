@@ -1,0 +1,4 @@
+PyYAML>=6
+pytest>=8
+PyGithub>=2.3
+groq>=1.0
