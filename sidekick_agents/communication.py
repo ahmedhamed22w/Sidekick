@@ -153,10 +153,12 @@ class CommunicationAgent(Agent):
     def on_HumanDecision(self, msg: HumanDecision):
         contract = self.pending.get(msg.proposal_id)
         if contract is None:
-            self.say("That proposal does not exist or has already been decided.", event="refused")
+            self.say("That proposal does not exist or has already been decided.", event="refused", dynamic=False)
             return
         if msg.user_id != contract.requester:
-            self.say("Only the person who requested this draft can decide it.", event="refused")
+            self.say(f"Only the person who requested proposal {contract.id} can confirm or reject it. "
+                     "Ask them, or describe the change yourself to get your own proposal.",
+                     event="refused", dynamic=False)
             return
         del self.pending[contract.id]
         self.store.drop_pending(contract.id)

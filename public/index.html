@@ -17,12 +17,11 @@
         <div class="brand-sub">Monitor · Communication · Helper · Verifier</div>
       </div>
     </div>
-    <button class="new-btn" id="newProject">+ New project</button>
-    <div class="side-label">Your projects</div>
+    <button class="new-btn" id="newProject">+ New group chat</button>
+    <div class="side-label">Your group chats</div>
     <ul class="projects" id="projects"></ul>
     <div class="side-foot">
-      <label class="side-label" for="userName">Your name in chats</label>
-      <input id="userName" maxlength="40" placeholder="e.g. Ahmed">
+      <div class="me" id="me"></div>
       <div class="server" id="serverInfo"></div>
     </div>
   </aside>
@@ -37,6 +36,7 @@
       </div>
       <div class="head-actions">
         <button class="ghost" id="statusBtn" disabled>Check repo</button>
+        <button class="ghost" id="membersBtn" disabled>Members</button>
         <button class="ghost" id="settingsBtn" disabled>Settings</button>
         <button class="icon-btn flow-toggle" id="flowBtn" aria-label="Workflow">⇄</button>
       </div>
@@ -49,7 +49,8 @@
           the <b>Monitor</b> checks the repo, <b>Communication</b> talks to you, and in assisted mode the
           <b>Helper</b> drafts missing files that the <b>Verifier</b> must pass before anything is published.</p>
         <button class="new-btn big" id="newProject2">+ Start with a repository</button>
-        <p class="hint">Each project is its own chat with its own memory and its own database. Run as many as you like.</p>
+        <p class="hint">Each project is a group chat with its own memory and database. Invite your team with a link,
+          and everyone talks to Sidekick together. Run as many as you like.</p>
       </div>
     </div>
     <div class="chips" id="chips"></div>
@@ -112,16 +113,49 @@
   </form>
 </dialog>
 
-<dialog id="codeDialog">
-  <form id="codeForm">
-    <h2>Access code</h2>
-    <p class="muted" style="margin:0">This Sidekick is protected so only your team can use its keys.
-      Enter the access code once; this browser remembers it.</p>
-    <label>Code <input name="code" type="password" autocomplete="current-password" required></label>
-    <div class="form-error" id="codeError"></div>
-    <div class="dialog-actions"><span class="spacer"></span><button type="submit" class="primary">Unlock</button></div>
-  </form>
+<dialog id="membersDialog">
+  <div class="dialog-body">
+    <h2>Members</h2>
+    <ul class="members" id="memberList"></ul>
+    <div id="inviteBox" hidden>
+      <label>Invite link <span class="muted">(anyone with an account who opens it joins this chat)</span>
+        <input id="inviteLink" readonly>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="ghost" id="newInvite">New link (old one stops working)</button>
+        <span class="spacer"></span>
+        <button type="button" class="primary" id="copyInvite">Copy link</button>
+      </div>
+    </div>
+    <div class="form-error" id="membersError"></div>
+    <div class="dialog-actions">
+      <button type="button" class="danger ghost" id="leaveChat" hidden>Leave this chat</button>
+      <span class="spacer"></span>
+      <button type="button" class="ghost" id="closeMembers">Close</button>
+    </div>
+  </div>
 </dialog>
+
+<div class="auth" id="authView" hidden>
+  <form class="auth-card" id="authForm">
+    <div class="empty-logo">S</div>
+    <h1>Sidekick</h1>
+    <p class="muted auth-intro">Group chats with four agents that watch your team's GitHub repos.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" id="tabLogin" role="tab">Log in</button>
+      <button type="button" class="tab" id="tabSignup" role="tab">Create account</button>
+    </div>
+    <div class="auth-note" id="authNote" hidden></div>
+    <label>Username <input name="username" autocomplete="username" required maxlength="30" placeholder="e.g. ahmed"></label>
+    <label class="signup-only">Your name <span class="muted">(shown in chats)</span>
+      <input name="name" autocomplete="name" maxlength="40" placeholder="e.g. Ahmed Hamed"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="200"></label>
+    <label class="signup-only code-only">Team access code <span class="muted">(ask whoever runs this Sidekick)</span>
+      <input name="access_code" type="password" autocomplete="off"></label>
+    <div class="form-error" id="authError"></div>
+    <button type="submit" class="primary wide" id="authSubmit">Log in</button>
+  </form>
+</div>
 
 <script src="/app.js"></script>
 </body>

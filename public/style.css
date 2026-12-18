@@ -165,3 +165,32 @@ label.radio { flex-direction: row; align-items: flex-start; gap: 8px; font-weigh
 .repo-head:first-child { margin-top: 0; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 8px; background: var(--chip, #e8eef6); font-size: 11px; }
 dialog textarea { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font-weight: 400; }
+
+/* accounts and group chats */
+.me { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-top: 1px solid var(--line); }
+.me .me-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.me .me-name span { display: block; font-weight: 400; font-size: 12px; color: var(--muted); }
+.msg.other { background: var(--bubble-in); align-self: flex-start; border-bottom-left-radius: 4px; }
+.msg.other .who { color: #b15fd0; }
+.auth { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: var(--bg); padding: 16px; overflow-y: auto; }
+.auth[hidden] { display: none; }
+.auth-card { width: min(380px, 100%); background: var(--panel); border-radius: 18px; padding: 26px; box-shadow: 0 8px 30px rgba(16,24,40,.12); display: flex; flex-direction: column; gap: 12px; text-align: left; }
+.auth-card h1 { margin: 0; text-align: center; }
+.auth-card .empty-logo { margin: 0 auto; }
+.auth-intro { text-align: center; margin: 0; }
+.auth-card label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
+.auth-card input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-weight: 400; }
+.auth-card:not(.signup) .signup-only, .auth-card:not(.need-code) .code-only { display: none; }
+.auth-note { background: var(--code); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.tabs { display: flex; gap: 4px; background: var(--bg); border-radius: 10px; padding: 3px; }
+.tab { flex: 1; border: 0; background: transparent; border-radius: 8px; padding: 7px; cursor: pointer; font-weight: 600; color: var(--muted); }
+.tab.active { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.primary.wide { width: 100%; padding: 10px; }
+.members { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.members li { display: flex; align-items: center; gap: 10px; }
+.members .m-name { flex: 1; min-width: 0; }
+.members .m-name span { color: var(--muted); font-size: 12px; }
+.dialog-body { display: flex; flex-direction: column; gap: 10px; padding: 20px 22px; }
+.dialog-body h2 { margin: 0 0 4px; }
+.dialog-body label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
+.dialog-body input { padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-weight: 400; }

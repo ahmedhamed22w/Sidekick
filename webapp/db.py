@@ -31,6 +31,17 @@ PROJECT_TABLES = [
 INDEX_TABLE = ("create table if not exists sk_projects (id text primary key, ts double precision, "
                "name text, repo text, base text, mode text, telegram_chat text, owner text)")
 PROJECT_FIELDS = ("id", "ts", "name", "repo", "base", "mode", "telegram_chat", "owner")
+# Accounts and group chats (shared by every project, in the index database / public schema).
+ACCOUNT_TABLES = [
+    "create table if not exists sk_users (id text primary key, ts double precision, "
+    "username text unique, name text, pw text)",
+    "create table if not exists sk_sessions (token text primary key, user_id text, ts double precision, "
+    "expires double precision)",
+    "create table if not exists sk_members (project_id text, user_id text, role text, ts double precision, "
+    "primary key (project_id, user_id))",
+    "create table if not exists sk_invites (project_id text primary key, code text unique)",
+]
+USER_FIELDS = ("id", "ts", "username", "name")
 
 
 def new_id(n=10):
@@ -89,7 +100,87 @@ class _Base:
 
     def delete_project(self, pid):
         self._run(None, "delete from sk_projects where id=?", (check_id(pid),))
+        self._run(None, "delete from sk_members where project_id=?", (pid,))
+        self._run(None, "delete from sk_invites where project_id=?", (pid,))
         self._drop_project_db(pid)
+
+    # -- accounts --
+    def _init_accounts(self):
+        for sql in ACCOUNT_TABLES:
+            self._run(None, sql)
+
+    def create_user(self, username, name, pw):
+        uid = str(secrets.randbelow(899_999_999) + 100_000_000)    # numeric: the agents use int ids
+        row = (uid, time.time(), username, name, pw)
+        self._run(None, "insert into sk_users values (?,?,?,?,?)", row)
+        return dict(zip(USER_FIELDS, row[:4]))
+
+    def user_by_name(self, username):
+        rows = self._run(None, "select id, ts, username, name, pw from sk_users where username=?",
+                         (username,), fetch=True)
+        return ({**dict(zip(USER_FIELDS, rows[0][:4])), "pw": rows[0][4]}) if rows else None
+
+    def user(self, uid):
+        rows = self._run(None, "select id, ts, username, name from sk_users where id=?", (str(uid),), fetch=True)
+        return dict(zip(USER_FIELDS, rows[0])) if rows else None
+
+    def add_session(self, token_hash, uid, expires):
+        self._run(None, "delete from sk_sessions where expires < ?", (time.time(),))
+        self._run(None, "insert into sk_sessions values (?,?,?,?)", (token_hash, str(uid), time.time(), expires))
+
+    def session_user(self, token_hash):
+        rows = self._run(None, "select user_id, expires from sk_sessions where token=?", (token_hash,), fetch=True)
+        if not rows or rows[0][1] < time.time():
+            return None
+        return self.user(rows[0][0])
+
+    def drop_session(self, token_hash):
+        self._run(None, "delete from sk_sessions where token=?", (token_hash,))
+
+    # -- group chats --
+    def add_member(self, pid, uid, role="member"):
+        self._run(None, "insert into sk_members values (?,?,?,?) on conflict (project_id, user_id) do nothing",
+                  (check_id(pid), str(uid), role, time.time()))
+
+    def remove_member(self, pid, uid):
+        self._run(None, "delete from sk_members where project_id=? and user_id=?", (check_id(pid), str(uid)))
+
+    def role(self, pid, uid):
+        rows = self._run(None, "select role from sk_members where project_id=? and user_id=?",
+                         (check_id(pid), str(uid)), fetch=True)
+        return rows[0][0] if rows else None
+
+    def members(self, pid):
+        rows = self._run(None, "select u.id, u.username, u.name, m.role, m.ts from sk_members m "
+                               "join sk_users u on u.id = m.user_id where m.project_id=? order by m.ts",
+                         (check_id(pid),), fetch=True)
+        return [{"id": i, "username": un, "name": n, "role": r, "since": t} for i, un, n, r, t in rows]
+
+    def member_count(self, pid):
+        return self._run(None, "select count(*) from sk_members where project_id=?", (check_id(pid),),
+                         fetch=True)[0][0]
+
+    def user_projects(self, uid):
+        rows = self._run(None, "select p.id, m.role from sk_projects p join sk_members m on m.project_id = p.id "
+                               "where m.user_id=? order by p.ts desc", (str(uid),), fetch=True)
+        out = []
+        for pid, role in rows:
+            p = self.get_project(pid)
+            p.update(role=role, members=self.member_count(pid))
+            out.append(p)
+        return out
+
+    def set_invite(self, pid, code):
+        self._run(None, "insert into sk_invites values (?, ?) on conflict (project_id) do update set code = excluded.code",
+                  (check_id(pid), code))
+
+    def invite(self, pid):
+        rows = self._run(None, "select code from sk_invites where project_id=?", (check_id(pid),), fetch=True)
+        return rows[0][0] if rows else None
+
+    def project_by_invite(self, code):
+        rows = self._run(None, "select project_id from sk_invites where code=?", (code,), fetch=True)
+        return rows[0][0] if rows else None
 
     # -- one project's own database --
     def load_state(self, pid):
@@ -113,9 +204,9 @@ class _Base:
         return {"id": mid, "ts": ts, "role": role, "author": author, "body": body,
                 "buttons": buttons or [], "run": run}
 
-    def messages(self, pid, limit=200):
-        rows = self._run(pid, "select id, ts, role, author, body, buttons, run from messages "
-                              "order by ts desc limit ?", (int(limit),), fetch=True)
+    def messages(self, pid, limit=200, after=0.0):
+        rows = self._run(pid, "select id, ts, role, author, body, buttons, run from messages where ts > ? "
+                              "order by ts desc limit ?", (float(after), int(limit)), fetch=True)
         return [{"id": i, "ts": t, "role": r, "author": a, "body": b, "buttons": json.loads(bt or "[]"),
                  "run": run} for i, t, r, a, b, bt, run in reversed(rows)]
 
@@ -141,6 +232,7 @@ class SQLiteDB(_Base):
         os.makedirs(folder, exist_ok=True)
         self.lock = threading.Lock()
         self._run(None, INDEX_TABLE)
+        self._init_accounts()
 
     def _path(self, pid):
         return os.path.join(self.folder, "index.db" if pid is None else f"project_{check_id(pid)}.db")
@@ -181,6 +273,7 @@ class PostgresDB(_Base):
         self.lock = threading.Lock()
         self.con = None
         self._run(None, INDEX_TABLE)
+        self._init_accounts()
 
     def _run(self, pid, sql, args=(), fetch=False):
         sql = sql.replace("?", "%s")

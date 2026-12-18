@@ -104,7 +104,15 @@ In your existing bot, replace the handler bodies with those calls. Leave `approv
 
 Live: https://sidekick-seven-xi.vercel.app
 
-- **Projects:** "+ New project" takes a GitHub repo (`owner/name` or a link) that has a `requirements.yaml`.
+- **Accounts:** everyone creates an account (username, name, password) and logs in. Passwords are stored
+  only as salted PBKDF2 hashes; sessions are random tokens of which the server keeps only a hash.
+  If `SIDEKICK_ACCESS_CODE` is set, creating an account needs that team code; logging in does not.
+- **Group chats:** "+ New group chat" takes one or more GitHub repos (up to 5, `owner/name` or links) that have a
+  `requirements.yaml`. Its creator is the owner and shares an invite link (Members); anyone with an account who
+  opens it joins. Members chat together under their own names and see each other's messages live. Only the
+  owner changes settings, removes people or deletes the chat; only the person who asked for a draft can confirm it.
+- **Guardrail:** Sidekick only answers about the chat's project; other questions get a polite refusal.
+- **Projects:**
   Every project is its own chat with its own memory and **its own database**: one Postgres schema
   `sk_<id>` per project when `DATABASE_URL`/`POSTGRES_URL` is set (e.g. Neon), otherwise one SQLite file per project.
 - **Chat:** the same Sidekick bot as on Telegram (same four agents, same Groq model). If a project has a
@@ -115,4 +123,4 @@ Live: https://sidekick-seven-xi.vercel.app
   The agents in `sidekick_agents/` are reused unchanged: each request reloads the project's memory, pumps the bus, saves it.
 - Run locally: `python serve_web.py` → http://localhost:8000
 - Vercel settings: `GROQ_API_KEY`, `GITHUB_TOKEN` (optional for public repos), `TELEGRAM_TOKEN` (optional),
-  `SIDEKICK_ACCESS_CODE` (recommended: protects your keys), `DATABASE_URL` (Postgres, so chats survive), `GROQ_MODEL`, `REMINDER_HOURS`.
+  `SIDEKICK_ACCESS_CODE` (recommended: only people with it can sign up and use your keys), `DATABASE_URL` (Postgres, so chats survive), `GROQ_MODEL`, `REMINDER_HOURS`.

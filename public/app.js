@@ -7,50 +7,82 @@ const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem("sk_" + k)) ?? d; } catch { return d; } },
   set: (k, v) => localStorage.setItem("sk_" + k, JSON.stringify(v)),
 };
-if (!store.get("user_id")) store.set("user_id", 100000 + Math.floor(Math.random() * 899999999));
-const USER_ID = store.get("user_id");
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
 
-const state = { config: {}, projects: [], active: null, project: null, busy: false, lastRun: null, status: null };
+const state = { config: {}, projects: [], active: null, project: null, busy: false, lastRun: null, status: null,
+  user: null, members: [], seen: new Set(), lastTs: 0 };
 
 /* ---------------- API ---------------- */
 async function api(method, path, body) {
   const headers = { "Content-Type": "application/json" };
-  const code = store.get("code", "");
-  if (code) headers["x-access-code"] = code;
+  const token = store.get("token", "");
+  if (token) headers.Authorization = "Bearer " + token;
   const res = await fetch("/api/" + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   let data = {};
   try { data = await res.json(); } catch { data = { error: `The server answered ${res.status}.` }; }
-  if (res.status === 401 && data.need_code) {
-    const entered = await askCode(!!code);
-    if (entered) { store.set("code", entered); return api(method, path, body); }
+  if (res.status === 401 && data.need_login) {
+    store.set("token", "");
+    showAuth("Your session ended. Please log in again.");
+    throw new Error("Please log in.");
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 
-let codeWaiters = null;
-function askCode(wrong) {
-  // one in-page form for every request that is waiting for the code
-  if (codeWaiters) return new Promise((r) => codeWaiters.push(r));
-  codeWaiters = [];
-  return new Promise((resolve) => {
-    codeWaiters.push(resolve);
-    const d = $("codeDialog"), f = $("codeForm");
-    f.reset();
-    $("codeError").textContent = wrong ? "That code was not accepted. Try again." : "";
-    f.onsubmit = (ev) => {
-      ev.preventDefault();
-      const v = f.code.value.trim();
-      if (!v) return;
-      d.close();
-      const ws = codeWaiters; codeWaiters = null;
-      ws.forEach((w) => w(v));
-    };
-    d.showModal();
-    setTimeout(() => f.code.focus(), 50);
-  });
+/* ---------------- accounts ---------------- */
+let authMode = "login";
+function setAuthMode(mode) {
+  authMode = mode;
+  const f = $("authForm");
+  f.classList.toggle("signup", mode === "signup");
+  f.classList.toggle("need-code", !!state.config.access_code);
+  $("tabLogin").classList.toggle("active", mode === "login");
+  $("tabSignup").classList.toggle("active", mode === "signup");
+  $("authSubmit").textContent = mode === "signup" ? "Create account" : "Log in";
+  f.password.autocomplete = mode === "signup" ? "new-password" : "current-password";
+  f.access_code.required = mode === "signup" && !!state.config.access_code;
+  $("authError").textContent = "";
 }
+function showAuth(note) {
+  $("authView").hidden = false;
+  const joining = new URLSearchParams(location.search).get("join");
+  const text = note || (joining ? "You were invited to a group chat. Log in or create an account to join it." : "");
+  $("authNote").hidden = !text; $("authNote").textContent = text;
+  setAuthMode(authMode);
+  setTimeout(() => $("authForm").username.focus(), 50);
+}
+$("tabLogin").onclick = () => setAuthMode("login");
+$("tabSignup").onclick = () => setAuthMode("signup");
+$("authForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const body = { username: f.username.value.trim(), password: f.password.value };
+  if (authMode === "signup") Object.assign(body, { name: f.name.value.trim(), access_code: f.access_code.value });
+  $("authSubmit").disabled = true;
+  try {
+    const out = await api("POST", "auth/" + authMode, body);
+    store.set("token", out.token);
+    f.reset();
+    $("authView").hidden = true;
+    await afterLogin(out.user);
+  } catch (e) {
+    $("authError").textContent = e.message;
+  } finally {
+    $("authSubmit").disabled = false;
+  }
+});
+function renderMe() {
+  const u = state.user;
+  $("me").innerHTML = u ? `<div class="p-avatar" style="background:${colorFor(u.username)}">${esc((u.name[0] || "?").toUpperCase())}</div>
+    <div class="me-name">${esc(u.name)}<span>@${esc(u.username)}</span></div>
+    <button class="ghost small" id="logoutBtn">Log out</button>` : "";
+  if (u) $("logoutBtn").onclick = async () => {
+    try { await api("POST", "auth/logout"); } catch {}
+    store.set("token", ""); store.set("active", "");
+    location.href = location.pathname;
+  };
+}
+const isMine = (m) => m.role === "user:" + state.user?.id;
 
 /* ---------------- text helpers ---------------- */
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -68,11 +100,8 @@ const colorFor = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCode
 
 /* ---------------- projects ---------------- */
 async function loadProjects() {
-  const ids = store.get("projects", []);
-  if (!ids.length) { state.projects = []; renderProjects(); return; }
-  const data = await api("GET", "projects?ids=" + ids.join(","));
+  const data = await api("GET", "projects");
   state.projects = data.projects;
-  store.set("projects", state.projects.map((p) => p.id));   // forget deleted ones
   renderProjects();
 }
 
@@ -88,7 +117,7 @@ function renderProjects() {
     const unmet = (p._unmet ?? null);
     li.innerHTML = `<div class="p-avatar" style="background:${colorFor(p.repo)}">${esc(p.name[0] || "?").toUpperCase()}</div>
       <div style="min-width:0"><div class="p-name">${esc(p.name)}</div>
-      <div class="p-sub">${esc(repoSummary(p))} · ${p.mode === "assisted" ? "assisted" : "warn-only"}</div></div>
+      <div class="p-sub">${p.members > 1 ? `👥 ${p.members} · ` : ""}${esc(repoSummary(p))} · ${p.mode === "assisted" ? "assisted" : "warn-only"}</div></div>
       ${unmet === null ? "" : `<span class="p-badge ${unmet ? "" : "ok"}">${unmet ? unmet : "✓"}</span>`}`;
     li.onclick = () => openProject(p.id);
     ul.appendChild(li);
@@ -109,8 +138,11 @@ async function openProject(id) {
     const data = await api("GET", "projects/" + id);
     if (state.active !== id) return;
     state.project = data.project;
+    state.members = data.members || [];
+    state.invite = data.invite;
     renderHead();
     setBusy(false);
+    state.seen = new Set(); state.lastTs = 0;
     renderMessages(data.messages);
     renderStatus(data.status);
     renderRuns(data.runs);
@@ -129,9 +161,13 @@ function renderHead() {
   const bot = state.config.telegram_bot ? "@" + state.config.telegram_bot : "Sidekick bot";
   $("headTitle").textContent = `${p.name}`;
   const parts = [`${bot} · ${repoList(p).join(", ")}${p.base ? " @ " + p.base : ""}`, p.mode === "assisted" ? "assisted" : "warn-only"];
+  const n = state.members.length;
+  if (n) parts.splice(1, 0, n === 1 ? "only you" : `${n} members: ${state.members.map((m) => m.name).join(", ")}`);
   if (p.telegram_chat) parts.push(state.config.telegram ? "mirrored to Telegram" : "Telegram not set up on the server");
   $("headSub").textContent = parts.join(" · ");
-  for (const id of ["statusBtn", "settingsBtn", "text", "send"]) $(id).disabled = false;
+  for (const id of ["statusBtn", "membersBtn", "text", "send"]) $(id).disabled = false;
+  $("settingsBtn").disabled = p.role !== "owner";
+  $("settingsBtn").title = p.role === "owner" ? "" : "Only the chat's owner can change its settings";
   renderChips();
 }
 
@@ -168,6 +204,11 @@ function renderMessages(list) {
 }
 
 function addMessage(m) {
+  if (m.id) {
+    if (state.seen.has(m.id)) return;
+    state.seen.add(m.id);
+  }
+  if (m.ts && m.id) state.lastTs = Math.max(state.lastTs, m.ts);
   const box = $("messages");
   box.querySelector(".new-chat")?.remove();
   const day = dayLabel(m.ts);
@@ -176,8 +217,11 @@ function addMessage(m) {
     const d = document.createElement("div"); d.className = "day"; d.textContent = day; box.appendChild(d);
   }
   const div = document.createElement("div");
-  div.className = "msg " + (m.role === "user" ? "user" : "bot");
-  const who = m.role === "user" ? m.author : (String(m.author || "").startsWith("Sidekick") ? m.author : "Sidekick");
+  const person = String(m.role).startsWith("user");
+  const mine = person && (isMine(m) || m.local);
+  div.className = "msg " + (!person ? "bot" : mine ? "user" : "other");
+  if (m.local) div.dataset.local = "1";
+  const who = person ? (mine ? "You" : m.author) : (String(m.author || "").startsWith("Sidekick") ? m.author : "Sidekick");
   div.innerHTML = `<div class="who">${esc(who)}</div><div class="body">${richText(m.body)}</div>`;
   if (m.buttons?.length) {
     const btns = document.createElement("div"); btns.className = "btns";
@@ -227,16 +271,18 @@ async function send(text) {
 
 async function act(kind, extra = {}) {
   const id = state.active;
-  const name = $("userName").value.trim() || "You";
-  if (kind === "say") addMessage({ role: "user", author: name, body: extra.text, ts: Date.now() / 1000, buttons: [] });
+  if (kind === "say") addMessage({ role: "user", local: true, author: state.user?.name, body: extra.text, ts: Date.now() / 1000, buttons: [] });
   const label = { open: "Monitor is checking the repository", status: "Monitor is checking the repository",
     decide: "Helper and Verifier are working (this can take a minute)", say: "Sidekick is thinking" }[kind];
   setBusy(true, label);
   try {
-    const data = await api("POST", `projects/${id}/run`, { kind, user_id: USER_ID, name, tz: TZ, ...extra });
+    const data = await api("POST", `projects/${id}/run`, { kind, tz: TZ, ...extra });
     if (state.active !== id) return;
     setBusy(false);
-    for (const m of data.messages) if (m.role !== "user") addMessage(m);
+    for (const m of data.messages) {
+      if (String(m.role).startsWith("user")) { state.seen.add(m.id); state.lastTs = Math.max(state.lastTs, m.ts); }
+      else addMessage(m);
+    }
     renderStatus(data.status);
     if (data.run.trace.length) { showRun(data.run, true); prependRun(data.run); }
     if (data.run.errors.length) showError("Agent error: " + data.run.errors.join("; "));
@@ -284,7 +330,9 @@ function renderStatus(s) {
   }
   const open = new Set((s.pending || []).map((c) => c.id));
   document.querySelectorAll(".msg .btns button").forEach((b) => {
-    if (b.dataset.proposal && !open.has(b.dataset.proposal)) { b.disabled = true; b.title = "Already decided"; }
+    if (!b.dataset.proposal) return;
+    const still = open.has(b.dataset.proposal);
+    b.disabled = !still; b.title = still ? "" : "Already decided";
   });
   for (const c of s.pending || []) {
     const d = document.createElement("div"); d.className = "muted";
@@ -443,8 +491,7 @@ $("projectForm").addEventListener("submit", async (ev) => {
       $("projectDialog").close(); renderProjects(); renderHead(); resetDiagram();
       if (reposChanged) { state.active = null; openProject(project.id); }   // reload: new repo memory
     } else {
-      const { project } = await api("POST", "projects", { ...body, repo: f.repo.value, user_id: USER_ID });
-      store.set("projects", [project.id, ...store.get("projects", [])]);
+      const { project } = await api("POST", "projects", { ...body, repo: f.repo.value });
       state.projects.unshift(project);
       $("projectDialog").close();
       openProject(project.id);
@@ -461,7 +508,7 @@ $("deleteProject").onclick = async () => {
   if (!confirm(`Delete the project "${p.name}"? Its chat, memory and database are removed. The GitHub repository is not touched.`)) return;
   try {
     await api("DELETE", "projects/" + p.id);
-    store.set("projects", store.get("projects", []).filter((x) => x !== p.id));
+    store.set("active", "");
     $("projectDialog").close();
     location.href = location.pathname;
   } catch (e) { $("formError").textContent = e.message; }
@@ -477,8 +524,97 @@ $("replayBtn").onclick = () => state.lastRun && showRun(state.lastRun, true);
 $("flowBtn").onclick = () => $("flow").classList.toggle("open");
 $("menuBtn").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
 $("composer").addEventListener("submit", (ev) => { ev.preventDefault(); send($("text").value); });
-$("userName").value = store.get("name", "");
-$("userName").addEventListener("input", () => store.set("name", $("userName").value.trim()));
+$("membersBtn").onclick = openMembers;
+$("closeMembers").onclick = () => $("membersDialog").close();
+
+/* ---------------- group chat: members, invites, live updates ---------------- */
+const inviteUrl = (code) => `${location.origin}${location.pathname}?join=${encodeURIComponent(code)}`;
+function renderMembers() {
+  const p = state.project, owner = p?.role === "owner";
+  const ul = $("memberList"); ul.innerHTML = "";
+  for (const m of state.members) {
+    const li = document.createElement("li");
+    li.innerHTML = `<div class="p-avatar" style="background:${colorFor(m.username)}">${esc((m.name[0] || "?").toUpperCase())}</div>
+      <div class="m-name">${esc(m.name)} <span>@${esc(m.username)}${m.role === "owner" ? " · owner" : ""}${m.id === state.user.id ? " · you" : ""}</span></div>`;
+    if (owner && m.id !== state.user.id) {
+      const b = document.createElement("button"); b.className = "ghost small"; b.textContent = "Remove";
+      b.onclick = async () => {
+        if (!confirm(`Remove ${m.name} from this chat?`)) return;
+        try { await api("DELETE", `projects/${p.id}/members/${m.id}`); await refreshMembers(); } catch (e) { $("membersError").textContent = e.message; }
+      };
+      li.appendChild(b);
+    }
+    ul.appendChild(li);
+  }
+  $("inviteBox").hidden = !owner;
+  if (owner && state.invite) $("inviteLink").value = inviteUrl(state.invite);
+  $("leaveChat").hidden = owner;
+}
+async function refreshMembers() {
+  const data = await api("GET", "projects/" + state.active);
+  state.members = data.members; state.invite = data.invite;
+  renderMembers(); renderHead();
+}
+function openMembers() {
+  $("membersError").textContent = "";
+  renderMembers();
+  $("membersDialog").showModal();
+}
+$("copyInvite").onclick = async () => {
+  $("inviteLink").select();
+  try { await navigator.clipboard.writeText($("inviteLink").value); $("copyInvite").textContent = "Copied"; }
+  catch { document.execCommand("copy"); $("copyInvite").textContent = "Copied"; }
+  setTimeout(() => ($("copyInvite").textContent = "Copy link"), 1500);
+};
+$("newInvite").onclick = async () => {
+  try { const out = await api("POST", `projects/${state.active}/invite`); state.invite = out.invite; renderMembers(); }
+  catch (e) { $("membersError").textContent = e.message; }
+};
+$("leaveChat").onclick = async () => {
+  if (!confirm("Leave this chat? You can come back only with a new invite link.")) return;
+  try {
+    await api("DELETE", `projects/${state.active}/members/${state.user.id}`);
+    store.set("active", ""); location.href = location.pathname;
+  } catch (e) { $("membersError").textContent = e.message; }
+};
+
+async function poll() {
+  const id = state.active;
+  if (!id || state.busy || !state.user || document.hidden) return;
+  try {
+    const data = await api("GET", `projects/${id}/poll?after=${state.lastTs}`);
+    if (state.active !== id || state.busy) return;
+    const fresh = data.messages.filter((m) => !state.seen.has(m.id));
+    fresh.forEach(addMessage);
+    if (data.status) renderStatus(data.status);
+    if (data.runs) renderRuns(data.runs);
+    if (data.members && data.members.map((m) => m.id).join() !== state.members.map((m) => m.id).join()) {
+      state.members = data.members; renderHead();
+    }
+  } catch { /* the next poll tries again */ }
+}
+setInterval(poll, 4000);
+
+async function afterLogin(user) {
+  state.user = user;
+  renderMe();
+  const old = store.get("projects", []);                 // chats this browser made before accounts
+  if (old.length) {
+    try { await api("POST", "projects/claim", { ids: old }); } catch {}
+    store.set("projects", []);
+  }
+  const params = new URLSearchParams(location.search);
+  let first = params.get("p") || store.get("active");
+  const join = params.get("join");
+  if (join) {
+    try { first = (await api("POST", "join", { code: join })).project.id; }
+    catch (e) { showError(e.message); }
+  }
+  try { await loadProjects(); } catch (e) { showError(e.message); }
+  if (!state.projects.some((p) => p.id === first)) first = state.projects[0]?.id;
+  if (first) openProject(first);
+  else history.replaceState(null, "", location.pathname);
+}
 
 async function boot() {
   resetDiagram();
@@ -494,13 +630,10 @@ async function boot() {
       `Reminders: every ${c.reminder_hours} h while unmet (when the chat is open)`,
     ].join("<br>");
   } catch (e) { $("serverInfo").textContent = e.message; }
-  try { await loadProjects(); } catch (e) { showError(e.message); }
-  const fromUrl = new URLSearchParams(location.search).get("p");
-  if (fromUrl && !store.get("projects", []).includes(fromUrl)) {
-    store.set("projects", [fromUrl, ...store.get("projects", [])]);   // a shared link adds the project
-    try { await loadProjects(); } catch {}
-  }
-  const first = fromUrl || store.get("active") || state.projects[0]?.id;
-  if (first && state.projects.some((p) => p.id === first)) openProject(first);
+  if (!store.get("token", "")) { showAuth(); return; }
+  try {
+    const { user } = await api("GET", "me");
+    await afterLogin(user);
+  } catch { /* api() already showed the log-in screen */ }
 }
 boot();

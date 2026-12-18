@@ -197,8 +197,46 @@ def create_project(repo, name="", base="", mode="warn_only", telegram_chat="", o
     telegram_chat = (telegram_chat or "").strip()
     if telegram_chat and not re.match(r"^-?\d{3,20}$|^@[A-Za-z0-9_]{4,40}$", telegram_chat):
         raise UserError("The Telegram chat id is a number like -1001234567890 (or @channelname).")
-    return get_db().create_project(name.strip()[:60] or full.replace(",", " + ")[:60], full, (base or "").strip()[:100], mode,
-                                   telegram_chat, str(owner)[:40])
+    db = get_db()
+    project = db.create_project(name.strip()[:60] or full.replace(",", " + ")[:60], full,
+                                (base or "").strip()[:100], mode, telegram_chat, str(owner)[:40])
+    if owner:                                  # the creator owns the group chat and can invite others
+        db.add_member(project["id"], owner, "owner")
+        db.set_invite(project["id"], new_invite())
+    return {**project, "role": "owner", "members": 1}
+
+
+def new_invite():
+    import secrets
+    return secrets.token_urlsafe(9)
+
+
+def join(code, user):
+    """Join a group chat with its invite code (from the invite link)."""
+    db = get_db()
+    pid = db.project_by_invite(str(code or "").strip()) if code else None
+    if not pid:
+        raise UserError("That invite link is not valid any more. Ask the chat's owner for a new one.")
+    if not db.role(pid, user["id"]):
+        db.add_member(pid, user["id"], "member")
+    return {**db.get_project(pid), "role": db.role(pid, user["id"]), "members": db.member_count(pid)}
+
+
+def claim(ids, user):
+    """Chats made before accounts existed belong to nobody; the first account that
+    opens them from the same browser becomes their owner."""
+    db = get_db()
+    claimed = []
+    for pid in list(ids)[:50]:
+        try:
+            db.get_project(pid)
+        except KeyError:
+            continue
+        if db.member_count(pid) == 0:
+            db.add_member(pid, user["id"], "owner")
+            db.set_invite(pid, new_invite())
+            claimed.append(pid)
+    return claimed
 
 
 def _scope(project, repos):
@@ -281,7 +319,7 @@ def run(project_id, kind, user_id=0, name="", text="", data="", tz=""):
     if kind == "say":
         if not text:
             raise UserError("Type a message first.")
-        new.append(db.add_message(project_id, "user", name or "You", text))
+        new.append(db.add_message(project_id, f"user:{user_id}", name or "Someone", text))
         notifier.mirror(f"{name or 'Someone'} (on the website): {text}")
     seen = {f: len(sk.store.rows()) for f, sk in sks.items()}
     started = time.time()
@@ -356,10 +394,33 @@ def status_view(sks, multi=False):
     }
 
 
-def history(project_id):
+def history(project_id, user=None):
     db = get_db()
     project = db.get_project(project_id)
-    state = db.load_state(project_id)
+    data = _status_from_state(project, db.load_state(project_id))
+    out = {"project": project, "messages": db.messages(project_id), "runs": db.runs(project_id, 15),
+           "status": data}
+    if user is not None:
+        role = db.role(project_id, user["id"])
+        out["project"] = {**project, "role": role}
+        out["members"] = db.members(project_id)
+        out["invite"] = db.invite(project_id) if role == "owner" else None
+    return out
+
+
+def poll(project_id, after=0.0):
+    """What other members said since `after` (the website asks every few seconds)."""
+    db = get_db()
+    project = db.get_project(project_id)
+    msgs = db.messages(project_id, 100, after)
+    out = {"messages": msgs, "members": db.members(project_id)}
+    if msgs:
+        out["status"] = _status_from_state(project, db.load_state(project_id))
+        out["runs"] = db.runs(project_id, 15)
+    return out
+
+
+def _status_from_state(project, state):
     repos = project_repos(project)
     multi = len(repos) > 1
     reqs, warnings, pending, last = [], [], [], []
@@ -371,9 +432,8 @@ def history(project_id):
         pending += [{"id": c["id"], "requirement": c["requirement"], "files": c["files"],
                      "requester": c["requester"], **tag} for c in st.get("pending", [])]
         last.append(st.get("last_report_at") or 0)
-    return {"project": project, "messages": db.messages(project_id), "runs": db.runs(project_id, 15),
-            "status": {"requirements": reqs, "warnings": warnings, "pending": pending, "repos": repos,
-                       "last_report_at": max(last, default=0) or None}}
+    return {"requirements": reqs, "warnings": warnings, "pending": pending, "repos": repos,
+            "last_report_at": max(last, default=0) or None}
 
 
 def update_project(project_id, fields):
@@ -405,7 +465,7 @@ def config():
             "github_token": bool(os.environ.get("GITHUB_TOKEN")),
             "telegram": bool(os.environ.get("TELEGRAM_TOKEN")),
             "telegram_bot": telegram_bot_name(),
-            "access_code": bool(os.environ.get("SIDEKICK_ACCESS_CODE")),
+            "access_code": bool(os.environ.get("SIDEKICK_ACCESS_CODE")),     # needed to sign up
             "reminder_hours": REMINDER_HOURS}
 
 
@@ -427,4 +487,4 @@ def telegram_bot_name():
     return _bot_name or None
 
 
-__all__ = ["UserError", "create_project", "update_project", "run", "history", "config", "parse_repo", "parse_repos"]
+__all__ = ["UserError", "create_project", "join", "claim", "poll", "update_project", "run", "history", "config", "parse_repo", "parse_repos"]
