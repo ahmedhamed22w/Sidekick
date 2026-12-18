@@ -83,8 +83,8 @@
 <dialog id="projectDialog">
   <form method="dialog" id="projectForm">
     <h2 id="dialogTitle">New project</h2>
-    <label>GitHub repository
-      <input name="repo" required placeholder="owner/name or https://github.com/owner/name">
+    <label>GitHub repositories <span class="muted">(one per line, up to 5 in one chat)</span>
+      <textarea name="repo" required rows="3" placeholder="owner/name or https://github.com/owner/name&#10;owner/another-repo"></textarea>
     </label>
     <label>Chat name <span class="muted">(optional)</span>
       <input name="name" maxlength="60" placeholder="e.g. Library demo">

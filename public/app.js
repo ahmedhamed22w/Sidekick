@@ -88,7 +88,7 @@ function renderProjects() {
     const unmet = (p._unmet ?? null);
     li.innerHTML = `<div class="p-avatar" style="background:${colorFor(p.repo)}">${esc(p.name[0] || "?").toUpperCase()}</div>
       <div style="min-width:0"><div class="p-name">${esc(p.name)}</div>
-      <div class="p-sub">${esc(p.repo)} · ${p.mode === "assisted" ? "assisted" : "warn-only"}</div></div>
+      <div class="p-sub">${esc(repoSummary(p))} · ${p.mode === "assisted" ? "assisted" : "warn-only"}</div></div>
       ${unmet === null ? "" : `<span class="p-badge ${unmet ? "" : "ok"}">${unmet ? unmet : "✓"}</span>`}`;
     li.onclick = () => openProject(p.id);
     ul.appendChild(li);
@@ -128,7 +128,7 @@ function renderHead() {
   const p = state.project;
   const bot = state.config.telegram_bot ? "@" + state.config.telegram_bot : "Sidekick bot";
   $("headTitle").textContent = `${p.name}`;
-  const parts = [`${bot} · ${p.repo}${p.base ? " @ " + p.base : ""}`, p.mode === "assisted" ? "assisted" : "warn-only"];
+  const parts = [`${bot} · ${repoList(p).join(", ")}${p.base ? " @ " + p.base : ""}`, p.mode === "assisted" ? "assisted" : "warn-only"];
   if (p.telegram_chat) parts.push(state.config.telegram ? "mirrored to Telegram" : "Telegram not set up on the server");
   $("headSub").textContent = parts.join(" · ");
   for (const id of ["statusBtn", "settingsBtn", "text", "send"]) $(id).disabled = false;
@@ -139,10 +139,11 @@ function renderChips() {
   const p = state.project;
   const unmet = (state.status?.requirements || []).filter((r) => r.status !== "met");
   const chips = ["what's missing?", "/status", "what should I do next?"];
-  if (unmet[0]) chips.push(`is ${unmet[0].id} done?`);
+  const where = (r) => (r.repo ? ` in ${shortName(r.repo)}` : "");
+  if (unmet[0]) chips.push(`is ${unmet[0].id} done${where(unmet[0])}?`);
   if (p?.mode === "assisted") {
     const draftable = unmet.find((r) => r.missing_files?.length);
-    if (draftable) chips.push(`can you write ${draftable.id}?`);
+    if (draftable) chips.push(`can you write ${draftable.id}${where(draftable)}?`);
   }
   $("chips").innerHTML = "";
   for (const c of chips) {
@@ -176,7 +177,7 @@ function addMessage(m) {
   }
   const div = document.createElement("div");
   div.className = "msg " + (m.role === "user" ? "user" : "bot");
-  const who = m.role === "user" ? m.author : "Sidekick";
+  const who = m.role === "user" ? m.author : (String(m.author || "").startsWith("Sidekick") ? m.author : "Sidekick");
   div.innerHTML = `<div class="who">${esc(who)}</div><div class="body">${richText(m.body)}</div>`;
   if (m.buttons?.length) {
     const btns = document.createElement("div"); btns.className = "btns";
@@ -246,6 +247,13 @@ async function act(kind, extra = {}) {
   }
 }
 
+const repoList = (p) => (p?.repo || "").split(",").filter(Boolean);
+const shortName = (full) => full.split("/")[1] || full;
+function repoSummary(p) {
+  const r = repoList(p);
+  return r.length > 1 ? `${r.length} repos: ${r.map(shortName).join(", ")}` : r[0] || "";
+}
+
 /* ---------------- status panel ---------------- */
 function renderStatus(s) {
   state.status = s;
@@ -256,7 +264,15 @@ function renderStatus(s) {
   $("reqSummary").textContent = reqs.length ? `${reqs.length - unmet} of ${reqs.length} met` : "";
   const box = $("reqs");
   box.innerHTML = reqs.length ? "" : `<div class="muted">No check yet.</div>`;
+  let lastRepo = null;
   for (const r of reqs) {
+    if (r.repo && r.repo !== lastRepo) {
+      lastRepo = r.repo;
+      const mine = reqs.filter((x) => x.repo === r.repo);
+      const h = document.createElement("div"); h.className = "repo-head";
+      h.innerHTML = `<span>${esc(r.repo)}</span><span class="muted">${mine.filter((x) => x.status === "met").length} of ${mine.length} met</span>`;
+      box.appendChild(h);
+    }
     const d = document.createElement("div"); d.className = "req";
     d.innerHTML = `<div class="req-top"><span class="req-id">${esc(r.id)}</span>
       <span class="req-title">${esc(r.title || "")}</span><span class="pill ${esc(r.status)}">${esc(r.status)}</span></div>
@@ -272,7 +288,7 @@ function renderStatus(s) {
   });
   for (const c of s.pending || []) {
     const d = document.createElement("div"); d.className = "muted";
-    d.textContent = `Open proposal ${c.id} for ${c.requirement}: ${c.files.join(", ")}`; box.appendChild(d);
+    d.textContent = `Open proposal ${c.id} for ${c.requirement}${c.repo ? " in " + c.repo : ""}: ${c.files.join(", ")}`; box.appendChild(d);
   }
   if (state.project) renderChips();
 }
@@ -284,7 +300,7 @@ const NODES = {
   monitor:       { x: 175, y: 45,  label: "Monitor",       sub: "checks the repo", agent: true },
   helper:        { x: 175, y: 255, label: "Helper",        sub: "drafts with Groq", agent: true },
   verifier:      { x: 330, y: 255, label: "Verifier",      sub: "static + red/green", agent: true },
-  github:        { x: 330, y: 45,  label: "GitHub repo",   sub: "files + CI" },
+  github:        { x: 330, y: 45,  label: "GitHub repos",  sub: "files + CI" },
   groq:          { x: 330, y: 150, label: "Groq model",    sub: "words + drafts" },
 };
 const EDGES = [["you", "communication"], ["you", "monitor"], ["communication", "monitor"], ["communication", "helper"],
@@ -329,7 +345,7 @@ async function showRun(run, animate) {
   if (!run) return;
   const items = run.trace.map((t, i) => {
     const li = document.createElement("li");
-    li.innerHTML = `<b>${NAMES[t.from] || t.from} → ${NAMES[t.to] || t.to}</b>: ${esc(t.type)} <span class="muted">(${SAYS[t.type] || ""})</span>`;
+    li.innerHTML = (t.repo ? `<span class="tag">${esc(shortName(t.repo))}</span> ` : "") + `<b>${NAMES[t.from] || t.from} → ${NAMES[t.to] || t.to}</b>: ${esc(t.type)} <span class="muted">(${SAYS[t.type] || ""})</span>`;
     steps.appendChild(li);
     return li;
   });
@@ -401,10 +417,9 @@ function openDialog(edit) {
   $("dialogTitle").textContent = edit ? "Project settings" : "New project";
   $("saveProject").textContent = edit ? "Save" : "Create";
   $("deleteProject").hidden = !edit;
-  f.repo.disabled = !!edit;
   if (edit) {
     const p = state.project;
-    f.repo.value = p.repo; f.name.value = p.name; f.base.value = p.base || "";
+    f.repo.value = repoList(p).join("\n"); f.name.value = p.name; f.base.value = p.base || "";
     f.telegram_chat.value = p.telegram_chat || "";
     f.querySelector(`input[name=mode][value=${p.mode}]`).checked = true;
   }
@@ -420,11 +435,13 @@ $("projectForm").addEventListener("submit", async (ev) => {
   $("saveProject").disabled = true;
   try {
     if (f.dataset.edit) {
-      const { project } = await api("PATCH", "projects/" + state.active, body);
+      const reposChanged = f.repo.value.split(/[\s,;]+/).filter(Boolean).join(",") !== state.project.repo;
+      const { project } = await api("PATCH", "projects/" + state.active, { ...body, repo: f.repo.value });
       state.project = project;
       const i = state.projects.findIndex((p) => p.id === project.id);
       state.projects[i] = { ...state.projects[i], ...project };
       $("projectDialog").close(); renderProjects(); renderHead(); resetDiagram();
+      if (reposChanged) { state.active = null; openProject(project.id); }   // reload: new repo memory
     } else {
       const { project } = await api("POST", "projects", { ...body, repo: f.repo.value, user_id: USER_ID });
       store.set("projects", [project.id, ...store.get("projects", [])]);

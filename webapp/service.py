@@ -15,6 +15,8 @@ from collections import deque
 from dataclasses import asdict
 
 from sidekick_agents import Sidekick
+from sidekick_agents.communication import gap_text
+from sidekick_agents.intent import route
 from sidekick_agents.messages import Contract, ReqState
 from sidekick_agents.store import Store
 
@@ -23,6 +25,9 @@ from .db import get_db
 REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 TZ_NAME = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$")
 REMINDER_HOURS = float(os.environ.get("REMINDER_HOURS", "4") or 0)
+MAX_REPOS = 5
+STATE_KEYS = ("monitor_last", "states", "warnings", "last_signature", "last_report_at", "history",
+              "pending", "changes")
 
 
 class UserError(Exception):
@@ -39,6 +44,27 @@ def parse_repo(text):
     return t
 
 
+def parse_repos(value):
+    """One chat can watch several repositories: a list, or text separated by commas,
+    spaces or new lines. Duplicates are dropped; at most MAX_REPOS."""
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[\s,;]+", str(value or ""))
+    out = []
+    for item in items:
+        if str(item).strip():
+            full = parse_repo(str(item))
+            if full.lower() not in (r.lower() for r in out):
+                out.append(full)
+    if not out:
+        raise UserError("Add at least one GitHub repository (owner/name or a github.com link).")
+    if len(out) > MAX_REPOS:
+        raise UserError(f"One chat can watch up to {MAX_REPOS} repositories.")
+    return out
+
+
+def project_repos(project):
+    return [r for r in (project.get("repo") or "").split(",") if r]
+
+
 class WebNotifier:
     """Collects what the Communication agent says; optionally mirrors it to Telegram."""
 
@@ -47,9 +73,12 @@ class WebNotifier:
         self.telegram = telegram
         self.telegram_error = None
 
-    def send(self, text, buttons=None):
-        self.sent.append((text, list(buttons or [])))
-        self.mirror(text + ("\n\n(Confirm or reject this on the Sidekick website.)" if buttons else ""))
+    def for_repo(self, label):
+        return _RepoNotifier(self, label)
+
+    def send(self, text, buttons=None, label=""):
+        self.sent.append((text, list(buttons or []), label))
+        self.mirror((f"[{label}] " if label else "") + text + ("\n\n(Confirm or reject this on the Sidekick website.)" if buttons else ""))
 
     def mirror(self, text):
         if self.telegram is None:
@@ -58,6 +87,16 @@ class WebNotifier:
             self.telegram.send(text)
         except Exception as e:          # the website keeps working when Telegram does not
             self.telegram_error = f"{type(e).__name__}"
+
+
+class _RepoNotifier:
+    """What one repository's Communication agent sees: replies are tagged with the repo."""
+
+    def __init__(self, parent, label):
+        self.parent, self.label = parent, label
+
+    def send(self, text, buttons=None):
+        self.parent.send(text, buttons, self.label)
 
 
 def telegram_for(project):
@@ -69,18 +108,18 @@ def telegram_for(project):
     return TelegramNotifier(token, chat)
 
 
-def make_repo(project):
+def make_repo(project, full):
     from sidekick_agents.repo import GitHubRepo
     try:
         return GitHubRepo(os.environ.get("GITHUB_TOKEN", "").strip() or None,
-                          project["repo"], project.get("base") or None)
+                          full, project.get("base") or None)
     except Exception as e:
         status = getattr(e, "status", None)
         if status == 404:
-            raise UserError(f"GitHub cannot find {project['repo']} (or the server's token cannot see it).")
+            raise UserError(f"GitHub cannot find {full} (or the server's token cannot see it).")
         if status in (401, 403):
             raise UserError("GitHub refused the request (token missing, wrong, or rate limited).")
-        raise UserError(f"Could not open {project['repo']} on GitHub: {type(e).__name__}")
+        raise UserError(f"Could not open {full} on GitHub: {type(e).__name__}")
 
 
 def make_llm(project):
@@ -144,27 +183,97 @@ def _set_timezone(tz):
 
 
 # ---- public API ----------------------------------------------------------------
+def repo_state(state, full, first):
+    """Each repository of a chat keeps its own memory under 'repo:<owner/name>'.
+    Chats made before multi-repo kept it at the top level; the first repo inherits that."""
+    if f"repo:{full}" in state:
+        return state[f"repo:{full}"]
+    return {k: state[k] for k in STATE_KEYS if k in state} if first else {}
+
+
 def create_project(repo, name="", base="", mode="warn_only", telegram_chat="", owner=""):
-    full = parse_repo(repo)
+    full = ",".join(parse_repos(repo))
     mode = mode if mode in ("warn_only", "assisted") else "warn_only"
     telegram_chat = (telegram_chat or "").strip()
     if telegram_chat and not re.match(r"^-?\d{3,20}$|^@[A-Za-z0-9_]{4,40}$", telegram_chat):
         raise UserError("The Telegram chat id is a number like -1001234567890 (or @channelname).")
-    return get_db().create_project(name.strip()[:60] or full, full, (base or "").strip()[:100], mode,
+    return get_db().create_project(name.strip()[:60] or full.replace(",", " + ")[:60], full, (base or "").strip()[:100], mode,
                                    telegram_chat, str(owner)[:40])
 
 
+def _scope(project, repos):
+    names = ", ".join(repos)
+    return (f"the project {project['name']} (repository {names})" if len(repos) == 1
+            else f"the project {project['name']} (repositories {names})")
+
+
+def _named_repos(text, repos):
+    """Repos the message names, by owner/name or just name ("is R2 done in library-demo?")."""
+    low = text.lower()
+    hits = []
+    for full in repos:
+        short = full.split("/")[1].lower()
+        if full.lower() in low or re.search(rf"(?<![\w-]){re.escape(short)}(?![\w-])", low):
+            hits.append(full)
+    return hits
+
+
+def _pick_targets(text, sks, user_id):
+    """Which repositories a sentence is for. Returns (repo list, clarification or None)."""
+    repos = list(sks)
+    if len(repos) == 1:
+        return repos, None
+    named = _named_repos(text, repos)
+    if named:
+        return named, None
+    intents = {}
+    for full, sk in sks.items():
+        comm = sk.comm
+        mine = [c for c in comm.pending.values() if c.requester == user_id]
+        intents[full] = route(text, set(comm.states), len(mine) == 1, comm.states)
+    deciders = [f for f, i in intents.items() if i.name in ("confirm", "reject")]
+    if deciders:
+        if len(deciders) == 1:
+            return deciders, None
+        return [], ("You have open proposals in " + " and ".join(deciders) +
+                    ". Say which repository, for example \"confirm in " + deciders[0].split("/")[1] + "\".")
+    workers = [f for f, i in intents.items() if i.name == "propose"]
+    workers = [f for f in workers if getattr(sks[f].comm.states.get(intents[f].req), "status", "") != "met"] or workers
+    if not workers:                  # "implement the missing feature": each repo lists its own options
+        unclear = [f for f, i in intents.items() if i.name == "clarify"]
+        if unclear:
+            return unclear, None
+    if len(workers) == 1:
+        return workers, None
+    if len(workers) > 1:
+        return [], ("That could be for " + " or ".join(workers) + ". Which repository? Add its name, "
+                    "for example \"" + text.rstrip(".?! ") + " in " + workers[0].split("/")[1] + "\".")
+    if any(i.name in ("status", "gaps") for i in intents.values()):
+        return repos, None                      # progress questions: every repository answers
+    return repos[:1], None                      # chat: one answer that knows every repository
+
+
 def run(project_id, kind, user_id=0, name="", text="", data="", tz=""):
-    """kind: open | status | say | decide. Returns the new messages, the agent trace and the status."""
+    """kind: open | status | say | decide. Returns the new messages, the agent trace and the status.
+    A chat may watch several repositories: each gets its own Sidekick (the same four agents)
+    and its own memory; replies are tagged with the repository they are about."""
     db = get_db()
     project = db.get_project(project_id)
+    repos = project_repos(project)
+    multi = len(repos) > 1
     _set_timezone(tz)
     state = db.load_state(project_id)
     notifier = WebNotifier(telegram_for(project))
     llm = make_llm(project)
-    sk = Sidekick(make_repo(project), notifier, llm, mode=project["mode"], approvers=(),
-                  store=_restore_store(state), reminder_hours=REMINDER_HOURS)
-    _restore(sk, state)
+    sks, states = {}, {}
+    for i, full in enumerate(repos):
+        states[full] = repo_state(state, full, i == 0)
+        sk = Sidekick(make_repo(project, full), notifier.for_repo(full if multi else ""), llm,
+                      mode=project["mode"], approvers=(), store=_restore_store(states[full]),
+                      reminder_hours=REMINDER_HOURS)
+        _restore(sk, states[full])
+        sk.comm.scope = _scope(project, repos)
+        sks[full] = sk
 
     new = []
     user_id = int(user_id or 0)
@@ -174,45 +283,76 @@ def run(project_id, kind, user_id=0, name="", text="", data="", tz=""):
             raise UserError("Type a message first.")
         new.append(db.add_message(project_id, "user", name or "You", text))
         notifier.mirror(f"{name or 'Someone'} (on the website): {text}")
-    seen = len(sk.store.rows())
+    seen = {f: len(sk.store.rows()) for f, sk in sks.items()}
     started = time.time()
+    note = None
     if kind == "open":
-        sk.tick(force=not state.get("states"))      # first visit: full report; later: reminders only
+        for full, sk in sks.items():           # first visit: full report; later: reminders only
+            sk.tick(force=not states[full].get("states"))
     elif kind == "status" or (kind == "say" and text.lower() in ("/status", "status", "/gaps")):
-        sk.tick(force=True)
+        for sk in sks.values():
+            sk.tick(force=True)
     elif kind == "say":
-        sk.handle_text(text.removeprefix("/"), user_id, name)
+        targets, note = _pick_targets(text, sks, user_id)
+        if multi and targets == repos[:1] and len(targets) == 1 and not _named_repos(text, repos):
+            first = sks[targets[0]]           # one answer for the whole chat: give it every repo's facts
+            first.comm.extra_facts = (f"(The status above is for {targets[0]}.)\n" + "\n".join(
+                f"Repository {f}: " + gap_text(list(sk.comm.states.values()), [], sk.comm.warnings)
+                for f, sk in sks.items() if f != targets[0] and sk.comm.states))
+        for full in targets:
+            sks[full].handle_text(text.removeprefix("/"), user_id, name)
     elif kind == "decide":
-        sk.handle_callback(data, user_id)
+        _, _, pid = data.partition(":")
+        owner = next((f for f, sk in sks.items() if pid in sk.comm.pending), repos[0])
+        sks[owner].handle_callback(data, user_id)
     else:
         raise UserError("Unknown action.")
 
-    trace = [{"from": "you" if s == "system" else s, "to": t, "type": m} for s, t, m in sk.bus.trace]
-    events = [{"agent": a, "event": e, "detail": (d or "")[:400]} for a, e, d in sk.store.rows()[seen:]]
+    trace, events = [], []
+    for full, sk in sks.items():
+        tag = {"repo": full} if multi else {}
+        trace += [{"from": "you" if s == "system" else s, "to": t, "type": m, **tag} for s, t, m in sk.bus.trace]
+        events += [{"agent": a, "event": e, "detail": (d or "")[:400], **tag}
+                   for a, e, d in sk.store.rows()[seen[full]:]]
     rid = db.add_run(project_id, kind, trace, events) if trace else None
-    for out, buttons in notifier.sent:
-        new.append(db.add_message(project_id, "bot", "Sidekick", out, [list(b) for b in buttons], rid))
-    db.save_state(project_id, _snapshot(sk))
+    if note:
+        notifier.send(note)
+    seen_text = set()
+    for out, buttons, label in notifier.sent:
+        if multi and not buttons and out in seen_text:
+            continue                   # the same answer from every repo (e.g. the guardrail) shows once
+        seen_text.add(out)
+        author = f"Sidekick · {label.split('/')[1]}" if label else "Sidekick"
+        new.append(db.add_message(project_id, "bot", author, out, [list(b) for b in buttons], rid))
+    db.save_state(project_id, {f"repo:{f}": _snapshot(sk) for f, sk in sks.items()})
     return {
         "messages": new,
         "run": {"id": rid, "kind": kind, "trace": trace, "events": events,
                 "seconds": round(time.time() - started, 2),
-                "errors": [f"{a}: {e[:200]}" for a, e in sk.bus.errors]},
-        "status": status_view(sk),
+                "errors": [f"{a}: {e[:200]}" for sk in sks.values() for a, e in sk.bus.errors]},
+        "status": status_view(sks, multi),
         "telegram_error": notifier.telegram_error,
     }
 
 
-def status_view(sk):
-    comm = sk.comm
+def status_view(sks, multi=False):
+    reqs, warnings, pending = [], [], []
+    for full, sk in sks.items():
+        comm = sk.comm
+        tag = {"repo": full} if multi else {}
+        reqs += [{**asdict(s), **tag} for s in comm.states.values()]
+        warnings += [(f"{full}: " if multi else "") + w for w in comm.warnings]
+        pending += [{"id": c.id, "requirement": c.requirement, "files": c.files, "requester": c.requester,
+                     **tag} for c in comm.pending.values()]
+    first = next(iter(sks.values()))
     return {
-        "requirements": [asdict(s) for s in comm.states.values()],
-        "warnings": list(comm.warnings),
-        "pending": [{"id": c.id, "requirement": c.requirement, "files": c.files, "requester": c.requester}
-                    for c in comm.pending.values()],
-        "agents": sorted(sk.bus.agents),
-        "model": getattr(sk.voice.llm, "model", None) if sk.voice and sk.voice.llm else None,
-        "last_report_at": comm.last_report_at,
+        "requirements": reqs,
+        "warnings": warnings,
+        "pending": pending,
+        "repos": list(sks),
+        "agents": sorted(first.bus.agents),
+        "model": getattr(first.voice.llm, "model", None) if first.voice and first.voice.llm else None,
+        "last_report_at": max((sk.comm.last_report_at or 0 for sk in sks.values()), default=0) or None,
     }
 
 
@@ -220,11 +360,41 @@ def history(project_id):
     db = get_db()
     project = db.get_project(project_id)
     state = db.load_state(project_id)
+    repos = project_repos(project)
+    multi = len(repos) > 1
+    reqs, warnings, pending, last = [], [], [], []
+    for i, full in enumerate(repos):
+        st = repo_state(state, full, i == 0)
+        tag = {"repo": full} if multi else {}
+        reqs += [{**r, **tag} for r in st.get("states", [])]
+        warnings += [(f"{full}: " if multi else "") + w for w in st.get("warnings", [])]
+        pending += [{"id": c["id"], "requirement": c["requirement"], "files": c["files"],
+                     "requester": c["requester"], **tag} for c in st.get("pending", [])]
+        last.append(st.get("last_report_at") or 0)
     return {"project": project, "messages": db.messages(project_id), "runs": db.runs(project_id, 15),
-            "status": {"requirements": state.get("states", []), "warnings": state.get("warnings", []),
-                       "pending": [{"id": c["id"], "requirement": c["requirement"], "files": c["files"],
-                                    "requester": c["requester"]} for c in state.get("pending", [])],
-                       "last_report_at": state.get("last_report_at")}}
+            "status": {"requirements": reqs, "warnings": warnings, "pending": pending, "repos": repos,
+                       "last_report_at": max(last, default=0) or None}}
+
+
+def update_project(project_id, fields):
+    """Rename, change mode/chat/branch, or change which repositories the chat watches.
+    A removed repository's memory is dropped; an added one starts fresh."""
+    db = get_db()
+    project = db.get_project(project_id)
+    if "repo" in fields:
+        old = project_repos(project)
+        repos = parse_repos(fields["repo"])
+        fields["repo"] = ",".join(repos)
+        if old and old[0] not in repos:            # keep the first repo's legacy memory with it
+            state = db.load_state(project_id)
+            if f"repo:{old[0]}" not in state and state.get("states") is not None:
+                db.save_state(project_id, {f"repo:{old[0]}": repo_state(state, old[0], True)})
+        db.drop_state(project_id, [f"repo:{r}" for r in old if r not in repos])
+    if "telegram_chat" in fields:
+        t = (fields["telegram_chat"] or "").strip()
+        if t and not re.match(r"^-?\d{3,20}$|^@[A-Za-z0-9_]{4,40}$", t):
+            raise UserError("The Telegram chat id is a number like -1001234567890 (or @channelname).")
+    return db.update_project(project_id, **fields)
 
 
 def config():
@@ -257,4 +427,4 @@ def telegram_bot_name():
     return _bot_name or None
 
 
-__all__ = ["UserError", "create_project", "run", "history", "config", "parse_repo"]
+__all__ = ["UserError", "create_project", "update_project", "run", "history", "config", "parse_repo", "parse_repos"]

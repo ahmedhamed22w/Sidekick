@@ -2,9 +2,9 @@
 
 GET  /api/config                      what the server has (Groq, GitHub token, storage)
 GET  /api/projects?ids=a,b            the projects this browser knows
-POST /api/projects                    {repo, name, base, mode, telegram_chat, user_id}
+POST /api/projects                    {repo (one or more, comma separated), name, base, mode, telegram_chat, user_id}
 GET  /api/projects/<id>               chat history, workflow runs, last status
-PATCH /api/projects/<id>              {name, mode, telegram_chat, base}
+PATCH /api/projects/<id>              {name, mode, telegram_chat, base, repo}
 DELETE /api/projects/<id>             removes the project and its database
 POST /api/projects/<id>/run           {kind: open|status|say|decide, text, data, user_id, name, tz}
 """
@@ -53,10 +53,10 @@ def dispatch(method, path, query, body, headers):
             if method == "GET":
                 return 200, service.history(pid)
             if method == "PATCH":
-                fields = {k: body[k] for k in ("name", "mode", "telegram_chat", "base") if k in body}
+                fields = {k: body[k] for k in ("name", "mode", "telegram_chat", "base", "repo") if k in body}
                 if fields.get("mode") not in (None, "warn_only", "assisted"):
                     return 400, {"error": "mode is warn_only or assisted"}
-                return 200, {"project": get_db().update_project(pid, **fields)}
+                return 200, {"project": service.update_project(pid, fields)}
             if method == "DELETE":
                 get_db().delete_project(pid)
                 return 200, {"deleted": pid}

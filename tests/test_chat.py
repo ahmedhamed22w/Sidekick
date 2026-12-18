@@ -130,3 +130,38 @@ def test_priority_request_selects_highest_priority_incomplete_requirement():
     intent = route("Please implement the highest priority incomplete requirement", states,
                    requirements=states)
     assert (intent.name, intent.req) == ("propose", "R4")
+
+
+def test_guardrail_declines_questions_outside_the_project(make):
+    sk, note = make([GOOD])
+    sk.tick()
+    sk.comm.scope = "the project Library (repository a/library)"
+    sk.helper.llm.replies = ["OFF_TOPIC"]
+    sk.handle_text("what's the capital of France?", 1)
+    assert note.sent[-1][0].startswith("I can only help with the project Library (repository a/library)")
+    assert "GUARDRAIL" in sk.helper.llm.chat_calls[-1][0]
+    assert sk.store.rows()[-2][1] == "off_topic"
+    sk.helper.llm.replies = ["Hey! R3 is the one still open."]          # on-topic still answered
+    sk.handle_text("hey, anything left for me?", 1)
+    assert note.sent[-1][0] == "Hey! R3 is the one still open."
+
+
+def test_guardrail_also_covers_requests_that_look_like_work(make, repo):
+    from conftest import GOOD as G
+    sk, note = make([G])
+    sk.tick()
+    sk.comm.states["R1"].status = "missing"          # two open requirements -> a generic ask is unclear
+    sk.helper.llm.replies = ['{"on_topic": false}']
+    sk.handle_text("please write me a poem about cats", 1)
+    assert note.sent[-1][0].startswith("I can only help with") and not sk.comm.pending and not repo.branches
+    sk.helper.llm.replies = ['{"on_topic": true}']
+    sk.handle_text("please implement the missing feature", 1)
+    assert note.sent[-1][0].startswith("Sure")
+
+
+def test_greetings_are_never_blocked(make):
+    sk, note = make([GOOD])
+    sk.tick()
+    sk.helper.llm.replies = ["OFF_TOPIC", "Hey! Good to see you."]
+    sk.handle_text("hi!", 1)
+    assert note.sent[-1][0] == "Hey! Good to see you."

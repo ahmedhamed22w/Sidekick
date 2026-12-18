@@ -15,6 +15,7 @@ from datetime import datetime
 from .bus import Agent
 from .contracts import ContractRefused, build_contract
 from .intent import route, mentioned
+from .voice import OFF_TOPIC
 from .messages import (ConfirmedContract, Failed, GapReport, HumanDecision, Notice,
                        ProposalRequest, Published, Tick, UserText)
 
@@ -23,6 +24,8 @@ HELP_WARN = ("I can tell you what is missing or how far we are. Just ask, for ex
 HELP_ASSISTED = ("I can tell you what is missing, or help implement a missing feature. "
                  "Just describe what you want changed; I will identify the matching requirement "
                  "and show you a proposal. Nothing happens until you confirm.")
+OFF_TOPIC_REPLY = ("I can only help with {scope}: its requirements, code, tests, progress and "
+                   "what to do next. Try asking \"what's missing?\" or \"who owns the open work?\"")
 
 
 def gap_text(states, changed, warnings=()):
@@ -80,6 +83,8 @@ class CommunicationAgent(Agent):
         self.clock = time.time
         self.asked = []                 # questions waiting for the fresh repo check
         self.history = deque(maxlen=8)  # recent chat turns, so replies follow the conversation
+        self.scope = "this project"     # what the chat is about (set by the website: its repos)
+        self.extra_facts = ""           # status of the chat's other repositories, if any
         self.pending = store.load_pending()
 
     def say(self, text, buttons=None, event="message", dynamic=None, footer=""):
@@ -196,6 +201,9 @@ class CommunicationAgent(Agent):
         elif intent.name in ("confirm", "reject"):
             self.on_HumanDecision(HumanDecision(mine[0].id, intent.name == "confirm", msg.user_id))
         elif intent.name == "clarify":
+            if self.voice is not None and self.voice.on_topic(msg.text, self._project_brief()) is False:
+                self._off_topic(msg)           # guardrail: "write me a poem" is not project work
+                return
             self.say(intent.text, event="clarification", dynamic=False)
         else:
             self._small_talk(msg)
@@ -232,21 +240,37 @@ class CommunicationAgent(Agent):
         return (f"You have {len(mine)} open proposals: {listed}. Use its button, or say "
                 f"\"{head} <proposal id or requirement>\", for example \"{head} {mine[0].requirement}\".")
 
+    def _project_brief(self):
+        reqs = "; ".join(f"{s.id} {s.title}" for s in self.states.values())
+        return f"{self.scope}. Requirements: {reqs or 'not checked yet'}."
+
+    def _off_topic(self, msg):
+        reply = OFF_TOPIC_REPLY.format(scope=self.scope)
+        self.store.log(self.name, "off_topic", msg.text[:200])
+        self.history.append((msg.name or "teammate", msg.text))
+        self.history.append(("Sidekick", reply))
+        self.say(reply, event="chat", dynamic=False)
+
     def _small_talk(self, msg):
         facts = (gap_text(list(self.states.values()), [], self.warnings) if self.states
                  else "I have not checked the repository yet.")
         met = [f"{st.id} {st.title} (owner {st.owner})" for st in self.states.values() if st.status == "met"]
         if met:                       # name the finished ones too, so the model never guesses
             facts += "\nAlready met (done): " + "; ".join(met) + "."
+        if self.extra_facts:
+            facts += "\n" + self.extra_facts
         now = self._now()
         model = self._model_name()
-        context = (f"Asked by: {msg.name or 'a teammate'}. Local time now: {now:%H:%M} ({now.tzname()}) "
+        context = (f"Asked by: {msg.name or 'a teammate'}. This chat is about {self.scope}. Local time now: {now:%H:%M} ({now.tzname()}) "
                    f"on {now:%A %d %B %Y}. Your AI model: {model + ' on Groq' if model else 'none (AI help is off)'}. "
                    f"Mode: {self.mode} ({'you can draft missing files after the requester confirms' if self.mode == 'assisted' else 'you only report, you never write files'}). "
                    "Status facts come from plain rules that read the repo and CI.")
         who = msg.name or "teammate"
         reply = (self.voice.chat(msg.text, facts, context, list(self.history))
                  if self.voice is not None else None)
+        if reply == OFF_TOPIC:            # guardrail: only this project is discussed
+            self._off_topic(msg)
+            return
         if reply is None:
             reply = HELP_ASSISTED if self.mode == "assisted" else HELP_WARN
         self.history.append((who, msg.text))

@@ -25,8 +25,8 @@ def web(tmp_path, monkeypatch):
     monkeypatch.setattr(dbmod, "_db", dbmod.SQLiteDB(str(tmp_path)))
     repos = {}
 
-    def make_repo(project):
-        return repos.setdefault(project["repo"], FakeRepo({"requirements.yaml": REQS, "app/login.py": "x = 1\n"}))
+    def make_repo(project, full):
+        return repos.setdefault(full, FakeRepo({"requirements.yaml": REQS, "app/login.py": "x = 1\n"}))
     monkeypatch.setattr(service, "make_repo", make_repo)
     monkeypatch.setattr(service, "make_llm", lambda p: None)
     monkeypatch.delenv("SIDEKICK_ACCESS_CODE", raising=False)
@@ -122,3 +122,56 @@ def test_delete_removes_the_projects_database(web):
     assert call("DELETE", f"/api/projects/{pid}")[0] == 200
     assert not (folder / f"project_{pid}.db").exists()
     assert call("GET", f"/api/projects/{pid}")[0] == 404
+
+
+def test_one_chat_can_watch_several_repositories(web):
+    repos, folder = web
+    s, p = call("POST", "/api/projects", {"repo": "x/one, https://github.com/x/two x/one", "name": "Both"})
+    assert s == 201 and p["project"]["repo"] == "x/one,x/two"          # duplicates dropped
+    pid = p["project"]["id"]
+    repos.setdefault("x/two", FakeRepo({"requirements.yaml": REQS, "app/returns.py": "y = 1\n"}))
+
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "open", "user_id": 5})
+    authors = [m["author"] for m in out["messages"]]
+    assert authors == ["Sidekick · one", "Sidekick · two"]              # one report per repo, tagged
+    reqs = {(r["repo"], r["id"]): r["status"] for r in out["status"]["requirements"]}
+    assert reqs[("x/one", "R2")] == "missing" and reqs[("x/two", "R1")] == "missing"
+    assert {t["repo"] for t in out["run"]["trace"]} == {"x/one", "x/two"}
+
+    # naming a repo sends the question only to that repo's agents
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "say", "text": "what's missing in two?"})
+    bots = [m for m in out["messages"] if m["role"] == "bot"]
+    assert len(bots) == 1 and bots[0]["author"] == "Sidekick · two" and "R1" in bots[0]["body"]
+    # a progress question without a name: every repo answers
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "say", "text": "what's missing?"})
+    assert [m["author"] for m in out["messages"] if m["role"] == "bot"] == ["Sidekick · one", "Sidekick · two"]
+
+    # memory is kept per repo, and survives a reload
+    s, h = call("GET", f"/api/projects/{pid}")
+    assert h["status"]["repos"] == ["x/one", "x/two"] and len(h["status"]["requirements"]) == 4
+
+    # remove a repo, add another
+    s, upd = call("PATCH", f"/api/projects/{pid}", {"repo": "x/two x/three"})
+    assert s == 200 and upd["project"]["repo"] == "x/two,x/three"
+    s, h = call("GET", f"/api/projects/{pid}")
+    assert {r["repo"] for r in h["status"]["requirements"]} == {"x/two"}   # x/one's memory dropped
+    s, err = call("PATCH", f"/api/projects/{pid}", {"repo": "a/1 a/2 a/3 a/4 a/5 a/6"})
+    assert s == 400
+
+
+def test_multi_repo_proposal_asks_which_repo_and_decides_in_the_right_one(web, monkeypatch):
+    repos, folder = web
+    monkeypatch.setattr(service, "make_llm", lambda p: FakeLLM())
+    s, p = call("POST", "/api/projects", {"repo": "x/one x/two", "mode": "assisted"})
+    pid = p["project"]["id"]
+    call("POST", f"/api/projects/{pid}/run", {"kind": "open", "user_id": 5})
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "say", "user_id": 5,
+                                                         "text": "please write R2 so returns work"})
+    assert "Which repository" in out["messages"][-1]["body"] and not out["status"]["pending"]
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "say", "user_id": 5,
+                                                         "text": "please write R2 in two so returns work"})
+    pend = out["status"]["pending"]
+    assert len(pend) == 1 and pend[0]["repo"] == "x/two"
+    s, out = call("POST", f"/api/projects/{pid}/run", {"kind": "decide", "user_id": 5,
+                                                         "data": f"reject:{pend[0]['id']}"})
+    assert "rejected" in out["messages"][-1]["body"] and out["messages"][-1]["author"] == "Sidekick · two"

@@ -82,7 +82,7 @@ class _Base:
         return out
 
     def update_project(self, pid, **fields):
-        allowed = {k: v for k, v in fields.items() if k in ("name", "mode", "telegram_chat", "base")}
+        allowed = {k: v for k, v in fields.items() if k in ("name", "mode", "telegram_chat", "base", "repo")}
         for k, v in allowed.items():
             self._run(None, f"update sk_projects set {k}=? where id=?", (v, check_id(pid)))
         return self.get_project(pid)
@@ -100,6 +100,10 @@ class _Base:
         for k, v in state.items():
             self._run(pid, "insert into state (k, v) values (?, ?) on conflict (k) do update set v = excluded.v",
                       (k, json.dumps(v)))
+
+    def drop_state(self, pid, keys):
+        for k in keys:
+            self._run(pid, "delete from state where k=?", (k,))
 
     def add_message(self, pid, role, author, body, buttons=None, run=None):
         mid = new_id(12)

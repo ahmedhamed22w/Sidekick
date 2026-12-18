@@ -160,3 +160,8 @@ label.radio { flex-direction: row; align-items: flex-start; gap: 8px; font-weigh
   .messages, .chips, .composer { padding-left: 10px; padding-right: 10px; }
   #statusBtn { display: none; }
 }
+
+.repo-head { display: flex; justify-content: space-between; gap: 8px; margin: 10px 0 4px; font-weight: 600; font-size: 12px; }
+.repo-head:first-child { margin-top: 0; }
+.tag { display: inline-block; padding: 0 6px; border-radius: 8px; background: var(--chip, #e8eef6); font-size: 11px; }
+dialog textarea { width: 100%; box-sizing: border-box; font: inherit; resize: vertical; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font-weight: 400; }
